@@ -1,0 +1,673 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Configurações financeiras, metas, tema, PIN de segurança e perfil do usuário autenticado.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID do usuário no Firebase Auth."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "E-mail verificado do usuário."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Nome completo de exibição."
+        },
+        "businessName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Nome da loja boutique."
+        },
+        "defaultInterestRate": {
+          "type": "number",
+          "description": "Taxa de juros mensal padrão (%) para atrasos."
+        },
+        "alertMinDays": {
+          "type": "integer",
+          "description": "Dias mínimos de atraso para alerta (padrão 30)."
+        },
+        "alertMaxDays": {
+          "type": "integer",
+          "description": "Dias máximos da janela crítica de alerta (padrão 45)."
+        },
+        "monthlyRevenueGoal": {
+          "type": "number",
+          "description": "Meta mensal de faturamento da Toque Final Boutique."
+        },
+        "defaultCardFeePercent": {
+          "type": "number",
+          "description": "Taxa média padrão de maquininha/cartão (%)."
+        },
+        "defaultTaxPercent": {
+          "type": "number",
+          "description": "Alíquota média de impostos sobre venda (%)."
+        },
+        "defaultCommissionPercent": {
+          "type": "number",
+          "description": "Comissão padrão das vendedoras (%)."
+        },
+        "defaultDesiredMarginPercent": {
+          "type": "number",
+          "description": "Margem líquida alvo na precificação de peças (%)."
+        },
+        "storeMonthlyHours": {
+          "type": "number",
+          "description": "Horas mensais de operação da loja para rateio."
+        },
+        "storeWhatsappNumber": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "WhatsApp comercial da boutique."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["obsidian_rubi_ouro", "branco_ouro_rubi"],
+          "description": "Paleta visual ativa da Toque Final Boutique."
+        },
+        "activeRole": {
+          "type": "string",
+          "enum": ["dono_gestor", "vendedora"],
+          "description": "Modo de operação atual (Dono/Gestor ou Vendedora)."
+        },
+        "fittingRoomsCount": {
+          "type": "integer",
+          "description": "Quantidade de provadores VIP / caixas da boutique."
+        },
+        "roomGoals": {
+          "type": "array",
+          "description": "Metas individuais de faturamento e ocupação por provador VIP.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "roomLabel": { "type": "string", "maxLength": 60 },
+              "revenueGoal": { "type": "number" },
+              "occupancyGoalPercent": { "type": "number" }
+            }
+          }
+        },
+        "pinEnabled": {
+          "type": "boolean",
+          "description": "Ativa bloqueio rápido por PIN de 6 dígitos no caixa."
+        },
+        "pinCodeHash": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Hash do PIN numérico do caixa."
+        },
+        "autoBackupReminderDays": {
+          "type": "integer",
+          "description": "Intervalo em dias para lembrete de auditoria e backup."
+        },
+        "lastAuditConsultedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Data/hora da última revisão de auditoria."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização no servidor."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "businessName",
+        "defaultInterestRate",
+        "alertMinDays",
+        "alertMaxDays",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancialAccount": {
+      "title": "FinancialAccount",
+      "description": "Conta bancária, caixa ou carteira financeira da loja.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["caixa", "corrente", "poupanca", "investimento"] },
+        "institution": { "type": "string", "maxLength": 120 },
+        "initialBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "type", "institution", "initialBalance", "createdAt", "updatedAt"]
+    },
+    "PromissoryNote": {
+      "title": "PromissoryNote",
+      "description": "Nota promissória emitida para cliente com abertura, valor, vendedora e parcelamento.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientDocument": { "type": "string", "maxLength": 30 },
+        "clientPhone": { "type": "string", "maxLength": 30 },
+        "openingDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "firstDueDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "totalAmount": { "type": "number" },
+        "installmentsCount": { "type": "integer" },
+        "interestRateMonthly": { "type": "number" },
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "roomLabel": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["ativa", "quitada", "cancelada"] },
+        "source": { "type": "string", "enum": ["manual", "excel"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "clientName", "clientDocument", "clientPhone", "openingDate",
+        "firstDueDate", "totalAmount", "installmentsCount", "interestRateMonthly",
+        "accountId", "status", "source", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "Installment": {
+      "title": "Installment",
+      "description": "Parcela individual vinculada a uma nota promissória, com vencimento e data de pagamento.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "noteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "openingDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "installmentNumber": { "type": "integer" },
+        "totalInstallments": { "type": "integer" },
+        "amount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "paidDate": { "type": "string", "maxLength": 10, "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$" },
+        "status": { "type": "string", "enum": ["pendente", "pago", "parcial"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "noteId", "clientName", "openingDate", "installmentNumber",
+        "totalInstallments", "amount", "paidAmount", "dueDate", "paidDate",
+        "status", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "FinancialTransaction": {
+      "title": "FinancialTransaction",
+      "description": "Movimentação de receita ou despesa no controle de contas e custos da boutique.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["receita", "despesa"] },
+        "costType": { "type": "string", "enum": ["fixo", "variavel", "financeiro"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "counterparty": { "type": "string", "maxLength": 140 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "noteId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "installmentId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "amount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "paidDate": { "type": "string", "maxLength": 10, "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$" },
+        "status": { "type": "string", "enum": ["pendente", "pago"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "type", "costType", "category", "description", "counterparty",
+        "accountId", "noteId", "installmentId", "amount", "dueDate", "paidDate",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueProduct": {
+      "title": "BoutiqueProduct",
+      "description": "Peça de vestuário ou acessório do catálogo, estoque e leitura por código de barras.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "maxLength": 40 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "size": { "type": "string", "maxLength": 20 },
+        "color": { "type": "string", "maxLength": 40 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "costPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "stockQty": { "type": "integer" },
+        "minStockQty": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "sku", "name", "category", "size", "color", "supplier",
+        "costPrice", "salePrice", "stockQty", "minStockQty", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueClient": {
+      "title": "BoutiqueClient",
+      "description": "Cadastro completo de cliente da Toque Final Boutique com medidas, estilo preferido e limite de crediário.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "cpfCnpj": { "type": "string", "maxLength": 30 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 200 },
+        "birthDate": { "type": "string", "maxLength": 10, "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$" },
+        "address": { "type": "string", "maxLength": 240 },
+        "preferredSize": { "type": "string", "maxLength": 40 },
+        "preferredStyle": { "type": "string", "maxLength": 140 },
+        "measurements": { "type": "string", "maxLength": 200 },
+        "fitPreference": { "type": "string", "enum": ["justo_slim", "classico_reto", "solto_oversized", "sob_medida"] },
+        "measurementHistory": {
+          "type": "array",
+          "description": "Histórico estruturado de medidas corporais e caimento preferido.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 64 },
+              "date": { "type": "string", "maxLength": 10 },
+              "bustCm": { "type": "number" },
+              "waistCm": { "type": "number" },
+              "hipCm": { "type": "number" },
+              "heightCm": { "type": "number" },
+              "shoulderCm": { "type": "number" },
+              "lengthCm": { "type": "number" },
+              "shoeSize": { "type": "string", "maxLength": 16 },
+              "fitPreference": { "type": "string", "enum": ["justo_slim", "classico_reto", "solto_oversized", "sob_medida"] },
+              "recordedBy": { "type": "string", "maxLength": 120 },
+              "notes": { "type": "string", "maxLength": 300 }
+            }
+          }
+        },
+        "creditLimit": { "type": "number" },
+        "status": { "type": "string", "enum": ["ativo", "vip", "inadimplente", "inativo"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "recordCode", "name", "cpfCnpj", "whatsapp", "email", "birthDate",
+        "address", "preferredSize", "preferredStyle", "measurements", "creditLimit",
+        "status", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "ClientRegistrationRecord": {
+      "title": "ClientRegistrationRecord",
+      "description": "Ficha de cadastro, registro de prova, atendimento de estilo e histórico comercial do cliente.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "recordType": { "type": "string", "enum": ["cadastro", "prova", "atendimento", "cobranca", "pos_venda"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "piecesOfInterest": { "type": "string", "maxLength": 300 },
+        "measurementsNote": { "type": "string", "maxLength": 300 },
+        "nextFollowUpDate": { "type": "string", "maxLength": 10, "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "clientId", "clientName", "date", "sellerName", "recordType",
+        "summary", "piecesOfInterest", "measurementsNote", "nextFollowUpDate",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueAppointment": {
+      "title": "BoutiqueAppointment",
+      "description": "Agendamento de provador VIP, consultoria de estilo, retirada de peças ou acerto de crediário.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientWhatsapp": { "type": "string", "maxLength": 30 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "roomLabel": { "type": "string", "maxLength": 60 },
+        "serviceType": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "startTime": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "durationMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["agendado", "confirmado", "concluido", "faltou", "cancelado"] },
+        "estimatedValue": { "type": "number" },
+        "whatsappNotifiedAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "clientId", "clientName", "clientWhatsapp", "sellerName",
+        "roomLabel", "serviceType", "date", "startTime", "durationMinutes",
+        "status", "estimatedValue", "whatsappNotifiedAt", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "WhatsappDispatchLog": {
+      "title": "WhatsappDispatchLog",
+      "description": "Registro de notificações enviadas pela Central WhatsApp & E-mail da boutique.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientWhatsapp": { "type": "string", "maxLength": 30 },
+        "channel": { "type": "string", "enum": ["whatsapp", "email"] },
+        "recipientEmail": { "type": "string", "maxLength": 200 },
+        "subject": { "type": "string", "maxLength": 160 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "cobranca_30_45",
+            "lembrete_provador",
+            "pos_venda",
+            "colecao_nova",
+            "consignado_retorno",
+            "aviso_vencimento",
+            "novidades_vip"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "sentDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "relatedId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "clientName", "clientWhatsapp", "category",
+        "message", "sentDate", "relatedId", "createdAt"
+      ]
+    },
+    "BoutiqueSeller": {
+      "title": "BoutiqueSeller",
+      "description": "Cadastro de vendedora, gerente ou consultora da Toque Final Boutique com meta mensal e comissão.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["dono_gestor", "gerente", "vendedora"] },
+        "commissionPercent": { "type": "number" },
+        "monthlyGoal": { "type": "number" },
+        "roomAssigned": { "type": "string", "maxLength": 60 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "name", "role", "commissionPercent", "monthlyGoal",
+        "roomAssigned", "whatsapp", "active", "createdAt", "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Trilha imutável de auditoria operacional, alterações administrativas e eventos de segurança.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "enum": ["dono_gestor", "vendedora"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actionType": { "type": "string", "enum": ["CRIADO", "ATUALIZADO", "EXCLUIDO", "BAIXA", "ESTORNO", "LOGIN", "BLOQUEIO", "APROVACAO", "EXPORTACAO"] },
+        "entity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "targetLabel": { "type": "string", "maxLength": 140 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "details": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["sucesso", "alerta", "bloqueado"] },
+        "occurredAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "actorName", "actorRole", "action", "entity",
+        "entityId", "summary", "status", "occurredAt", "createdAt"
+      ]
+    },
+    "AuthorizedSellerAccount": {
+      "title": "AuthorizedSellerAccount",
+      "description": "Cadastro e liberação de login de vendedoras (máximo 5) autorizado exclusivamente pela Conta Mestre.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["vendedora"] },
+        "status": { "type": "string", "enum": ["pendente", "aprovado", "bloqueado"] },
+        "passwordSalt": { "type": "string", "maxLength": 64 },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "pinSalt": { "type": "string", "maxLength": 64 },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "pinEnabled": { "type": "boolean" },
+        "sellerProfileId": { "type": "string", "maxLength": 128 },
+        "commissionPercent": { "type": "number" },
+        "monthlyGoal": { "type": "number" },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "approvedByEmail": { "type": "string", "maxLength": 200 },
+        "approvedAt": { "type": "string", "maxLength": 40 },
+        "lastLoginAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "name", "email", "role", "status", "passwordSalt",
+        "passwordHash", "pinSalt", "pinHash", "pinEnabled", "commissionPercent",
+        "monthlyGoal", "whatsapp", "approvedByEmail", "approvedAt", "lastLoginAt",
+        "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueQuote": {
+      "title": "BoutiqueQuote",
+      "description": "Orçamentos e malinhas condicionais VIP da Toque Final Boutique.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "quoteCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientWhatsapp": { "type": "string", "maxLength": 30 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "roomLabel": { "type": "string", "maxLength": 60 },
+        "collectionName": { "type": "string", "maxLength": 80 },
+        "isCondicional": { "type": "boolean" },
+        "itemsSummary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "itemsCount": { "type": "integer" },
+        "subtotalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentPlan": { "type": "string", "enum": ["avista", "cartao", "promissoria"] },
+        "installmentsCount": { "type": "integer" },
+        "validUntil": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["rascunho", "enviado", "aprovado", "convertido", "recusado"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "quoteCode", "clientId", "clientName", "clientWhatsapp",
+        "sellerName", "roomLabel", "collectionName", "isCondicional",
+        "itemsSummary", "itemsCount", "subtotalAmount", "discountAmount",
+        "totalAmount", "paymentPlan", "installmentsCount", "validUntil",
+        "status", "notes", "createdDate", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueLegalTerm": {
+      "title": "BoutiqueLegalTerm",
+      "description": "Termos de crediário, retirada condicional VIP e consentimento LGPD assinados.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientDocument": { "type": "string", "maxLength": 30 },
+        "termType": { "type": "string", "enum": ["termo_crediario_promissoria", "termo_retirada_condicional", "autorizacao_lgpd_whatsapp", "politica_troca_boutique"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "relatedRef": { "type": "string", "maxLength": 80 },
+        "amountDeclared": { "type": "number" },
+        "signedByClient": { "type": "boolean" },
+        "signatureDataUrl": { "type": "string", "maxLength": 45000 },
+        "signedDate": { "type": "string", "maxLength": 10 },
+        "witnessSellerName": { "type": "string", "maxLength": 120 },
+        "integrityHash": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "clientId", "clientName", "clientDocument", "termType",
+        "title", "relatedRef", "amountDeclared", "signedByClient",
+        "signatureDataUrl", "signedDate", "witnessSellerName", "integrityHash",
+        "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueLookbook": {
+      "title": "BoutiqueLookbook",
+      "description": "Galeria visual de looks, curadoria e registros de prova VIP por cliente.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "collectionName": { "type": "string", "maxLength": 80 },
+        "stage": { "type": "string", "enum": ["sugestao_look", "prova_vip", "aprovado_final"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "size": { "type": "string", "maxLength": 40 },
+        "estimatedValue": { "type": "number" },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 10 },
+        "imageDataUrl": { "type": "string", "maxLength": 350000 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "clientId", "clientName", "collectionName", "stage",
+        "title", "size", "estimatedValue", "sellerName", "date",
+        "imageDataUrl", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "BoutiqueConsignment": {
+      "title": "BoutiqueConsignment",
+      "description": "Controle de peças em consignado retiradas por clientes com prazo de retorno, devolução e conversão.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "consignmentCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientWhatsapp": { "type": "string", "maxLength": 30 },
+        "clientEmail": { "type": "string", "maxLength": 200 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "itemsSummary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "totalItemsCount": { "type": "integer" },
+        "returnedItemsCount": { "type": "integer" },
+        "convertedItemsCount": { "type": "integer" },
+        "totalValue": { "type": "number" },
+        "convertedValue": { "type": "number" },
+        "withdrawnDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "returnDueDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": {
+          "type": "string",
+          "enum": ["em_aberto", "devolvido_parcial", "convertido_venda", "devolvido_total", "atrasado"]
+        },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "consignmentCode", "clientId", "clientName", "clientWhatsapp",
+        "clientEmail", "sellerName", "itemsSummary", "totalItemsCount",
+        "returnedItemsCount", "convertedItemsCount", "totalValue", "convertedValue",
+        "withdrawnDate", "returnDueDate", "status", "notes", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfil privado, metas, tema e parâmetros financeiros da loja."
+    },
+    "/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/FinancialAccount" },
+      "description": "Contas financeiras pertencentes ao usuário."
+    },
+    "/promissoryNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/PromissoryNote" },
+      "description": "Cadastro de notas promissórias com cliente, data de abertura, valor e parcelas."
+    },
+    "/installments/{installmentId}": {
+      "schema": { "$ref": "#/entities/Installment" },
+      "description": "Parcelas das notas promissórias com datas de pagamento e cálculo de atraso."
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/FinancialTransaction" },
+      "description": "Lançamentos de receitas, despesas e controle de contas."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/BoutiqueProduct" },
+      "description": "Catálogo de peças, código de barras, formação de preço e estoque da Toque Final Boutique."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/BoutiqueClient" },
+      "description": "Cadastro completo de clientes da Toque Final Boutique."
+    },
+    "/clientRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/ClientRegistrationRecord" },
+      "description": "Fichas de cadastro, provas e histórico de relacionamento por cliente."
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/BoutiqueAppointment" },
+      "description": "Agenda de atendimentos VIP, consultorias e retiradas."
+    },
+    "/whatsappLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WhatsappDispatchLog" },
+      "description": "Histórico de disparos e notificações via WhatsApp e E-mail."
+    },
+    "/sellers/{sellerId}": {
+      "schema": { "$ref": "#/entities/BoutiqueSeller" },
+      "description": "Equipe de vendedoras, comissões e metas individuais."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Logs imutáveis de auditoria operacional e segurança."
+    },
+    "/quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/BoutiqueQuote" },
+      "description": "Orçamentos e propostas comerciais da boutique."
+    },
+    "/legalTerms/{termId}": {
+      "schema": { "$ref": "#/entities/BoutiqueLegalTerm" },
+      "description": "Termos jurídicos, crediário e consentimentos LGPD assinados."
+    },
+    "/lookbooks/{lookId}": {
+      "schema": { "$ref": "#/entities/BoutiqueLookbook" },
+      "description": "Curadoria visual de looks e registros visuais por cliente."
+    },
+    "/consignments/{consignmentId}": {
+      "schema": { "$ref": "#/entities/BoutiqueConsignment" },
+      "description": "Controle de consignados com retirada, prazo de retorno e conversão em venda."
+    },
+    "/sellerAccess/{accessId}": {
+      "schema": { "$ref": "#/entities/AuthorizedSellerAccount" },
+      "description": "Credenciais e liberações de vendedoras autorizadas pela Conta Mestre (máx. 5)."
+    }
+  }
+}

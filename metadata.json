@@ -1,0 +1,6 @@
+{
+  "name": "CrediNota - Gestão Financeira & Notas Promissórias",
+  "description": "Sistema de gestão comercial e financeira da Toque Final Boutique: controle de clientes, ficha de cadastro, provador, estoque com código de barras, equipe de vendedoras, importação Excel e notas promissórias com alertas de 30 a 45 dias.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
