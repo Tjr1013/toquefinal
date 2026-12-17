@@ -56,6 +56,7 @@ import {
   requestBrowserNotificationPermission,
   triggerBoutiqueNotification,
 } from '../lib/browserNotifications';
+import { auth } from '../lib/firebase';
 
 interface WhatsappHubViewProps {
   clients: BoutiqueClient[];
@@ -261,9 +262,17 @@ export function WhatsappHubView({
     setGeneratingAiDraft(true);
     setAiDraftError(null);
     try {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error('Sua sessão expirou. Entre novamente para usar a IA.');
+      }
+      const idToken = await currentUser.getIdToken();
       const response = await fetch('/api/ai/generate-communication', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           channel: aiChannel,
           scenario: aiScenario,

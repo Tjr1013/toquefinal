@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -27,6 +27,8 @@ import {
   formatPercent,
   todayISO,
 } from '../lib/financeEngine';
+import { BoutiqueSaleInput } from '../lib/salesEngine';
+import { getUserFacingErrorMessage } from '../lib/userErrors';
 import { BarcodeScannerModal, useGlobalBarcodeWedge } from './BarcodeScannerModal';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { ListPaginationBar } from './ListPaginationBar';
@@ -47,24 +49,13 @@ interface CatalogSalesViewProps {
   defaultCommissionPercent?: number;
   defaultDesiredMarginPercent?: number;
   fixedMonthlyCosts?: number;
+  canManageProducts: boolean;
+  canViewCostData: boolean;
   onCreateProduct: (input: Omit<BoutiqueProduct, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateProduct: (productId: string, input: Omit<BoutiqueProduct, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
-  onRecordSale: (input: {
-    clientName: string;
-    clientDocument: string;
-    clientPhone: string;
-    paymentMethod: 'avista' | 'cartao' | 'promissoria';
-    accountId: string;
-    sellerName?: string;
-    roomLabel?: string;
-    installmentsCount: number;
-    firstDueDate: string;
-    interestRateMonthly: number;
-    items: { product: BoutiqueProduct; quantity: number; unitPrice: number }[];
-    discount: number;
-    notes: string;
-  }) => Promise<void>;
+  onAdjustStock: (product: BoutiqueProduct, delta: number, reason: string) => Promise<void>;
+  onRecordSale: (input: BoutiqueSaleInput) => Promise<void>;
 }
 
 const CATEGORIES = [
@@ -92,9 +83,12 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
   defaultCommissionPercent = 5.0,
   defaultDesiredMarginPercent = 35.0,
   fixedMonthlyCosts = 0,
+  canManageProducts,
+  canViewCostData,
   onCreateProduct,
   onUpdateProduct,
   onDeleteProduct,
+  onAdjustStock,
   onRecordSale,
 }) => {
   const [subTab, setSubTab] = useState<'catalogo' | 'estoque' | 'precificacao'>('catalogo');
@@ -145,6 +139,9 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
   const [discount, setDiscount] = useState('0');
   const [saleNotes, setSaleNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [saleError, setSaleError] = useState<string | null>(null);
+  const [inventoryAdjustmentReason, setInventoryAdjustmentReason] = useState('');
+  const [inventoryAdjustmentError, setInventoryAdjustmentError] = useState<string | null>(null);
 
   // Pricing Simulator sub-tab state
   const [simCost, setSimCost] = useState('180');
@@ -157,6 +154,26 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
   const [simComm, setSimComm] = useState(String(defaultCommissionPercent));
   const [simMargin, setSimMargin] = useState(String(defaultDesiredMarginPercent));
   const [simCustomPrice, setSimCustomPrice] = useState('');
+
+  useEffect(() => {
+    if (!canViewCostData && subTab === 'precificacao') setSubTab('catalogo');
+  }, [canViewCostData, subTab]);
+
+  const handleInventoryAdjustment = async (product: BoutiqueProduct, delta: number) => {
+    const reason = inventoryAdjustmentReason.trim();
+    if (reason.length < 3) {
+      setInventoryAdjustmentError('Informe o motivo do ajuste antes de alterar o estoque.');
+      return;
+    }
+    setInventoryAdjustmentError(null);
+    try {
+      await onAdjustStock(product, delta, reason);
+    } catch (error) {
+      setInventoryAdjustmentError(
+        getUserFacingErrorMessage(error, 'Não foi possível ajustar o estoque. Tente novamente.')
+      );
+    }
+  };
 
   const simResult = useMemo(
     () =>
@@ -210,6 +227,7 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
 
   const handleAddToCart = (prod: BoutiqueProduct) => {
     if (prod.stockQty <= 0) return;
+    setSaleError(null);
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === prod.id);
       if (existing) {
@@ -345,7 +363,15 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
 
   const handleConfirmSale = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!saleClientName.trim() || cartItems.length === 0) return;
+    setSaleError(null);
+    if (!saleClientName.trim()) {
+      setSaleError('Informe o nome do cliente para concluir a venda.');
+      return;
+    }
+    if (cartItems.length === 0) {
+      setSaleError('O carrinho está vazio ou os produtos foram removidos do catálogo.');
+      return;
+    }
     setSubmitting(true);
     try {
       await onRecordSale({
@@ -371,6 +397,8 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
       setDiscount('0');
       setSaleNotes('');
       setShowSaleModal(false);
+    } catch (error) {
+      setSaleError(getUserFacingErrorMessage(error, 'Não foi possível concluir a venda. Tente novamente.'));
     } finally {
       setSubmitting(false);
     }
@@ -405,18 +433,20 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
             <Boxes className="w-3.5 h-3.5" />
             Reposição ({inventoryMetrics.lowStockCount} alertas)
           </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('precificacao')}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-              subTab === 'precificacao'
-                ? 'bg-red-600 text-white'
-                : 'bg-[#111114] text-zinc-300 border border-zinc-800 hover:border-zinc-700'
-            }`}
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            Calculadora de Precificação
-          </button>
+          {canViewCostData && (
+            <button
+              type="button"
+              onClick={() => setSubTab('precificacao')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                subTab === 'precificacao'
+                  ? 'bg-red-600 text-white'
+                  : 'bg-[#111114] text-zinc-300 border border-zinc-800 hover:border-zinc-700'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              Calculadora de Precificação
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -441,14 +471,16 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
               Finalizar Venda ({cart.reduce((s, i) => s + i.quantity, 0)})
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Cadastrar Peça
-          </button>
+          {canManageProducts && (
+            <button
+              type="button"
+              onClick={() => openCreateModal()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Cadastrar Peça
+            </button>
+          )}
         </div>
       </div>
 
@@ -465,7 +497,7 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
       )}
 
       {/* Boutique Inventory & Margin KPIs */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <section className={`grid grid-cols-1 sm:grid-cols-2 ${canViewCostData ? 'xl:grid-cols-4' : 'xl:grid-cols-2'} gap-4`}>
         <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>Estoque em Peças</span>
@@ -491,12 +523,14 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
           <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
             {formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}
           </p>
-          <p className="text-xs text-zinc-500 mt-2">
-            Custo investido: <span className="font-mono tabular-nums text-zinc-300">{formatCurrencyBRL(inventoryMetrics.inventoryCostValue)}</span>
-          </p>
+          {canViewCostData && (
+            <p className="text-xs text-zinc-500 mt-2">
+              Custo investido: <span className="font-mono tabular-nums text-zinc-300">{formatCurrencyBRL(inventoryMetrics.inventoryCostValue)}</span>
+            </p>
+          )}
         </div>
 
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+        {canViewCostData && <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>Lucro Bruto Projetado</span>
             <span className="font-mono tabular-nums text-emerald-400 font-semibold">Estoque</span>
@@ -507,9 +541,9 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
           <p className="text-xs text-zinc-500 mt-2">
             Margem bruta média: <span className="font-mono tabular-nums font-medium text-zinc-200">{formatPercent(inventoryMetrics.averageGrossMarginPct)}</span>
           </p>
-        </div>
+        </div>}
 
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+        {canViewCostData && <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>Markup Médio &amp; Reposição</span>
             <span className="font-mono tabular-nums text-red-400">Precificação</span>
@@ -520,7 +554,7 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
           <p className="text-xs text-zinc-500 mt-2">
             Custo reposição: <span className="font-mono text-zinc-300">{formatCurrencyBRL(inventoryMetrics.replenishmentTotalCost)}</span>
           </p>
-        </div>
+        </div>}
       </section>
 
       {subTab === 'catalogo' && (
@@ -586,9 +620,9 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                   <tr className="border-b border-zinc-800 bg-[#141418] text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                     <th className="py-3 px-4">SKU / Código de Barras / Peça</th>
                     <th className="py-3 px-4">Categoria · Tam · Cor</th>
-                    <th className="py-3 px-4 text-right">Custo (CMV)</th>
+                    {canViewCostData && <th className="py-3 px-4 text-right">Custo (CMV)</th>}
                     <th className="py-3 px-4 text-right">Preço Venda</th>
-                    <th className="py-3 px-4 text-right">Markup / Margem</th>
+                    {canViewCostData && <th className="py-3 px-4 text-right">Markup / Margem</th>}
                     <th className="py-3 px-4 text-center">Estoque</th>
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
@@ -615,16 +649,20 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                         <td className="py-3 px-4 text-xs text-zinc-300">
                           {[p.category, `Tam ${p.size}`, p.color].filter(Boolean).join(' · ')}
                         </td>
-                        <td className="py-3 px-4 font-mono tabular-nums text-right text-zinc-400">
-                          {formatCurrencyBRL(p.costPrice)}
-                        </td>
+                        {canViewCostData && (
+                          <td className="py-3 px-4 font-mono tabular-nums text-right text-zinc-400">
+                            {formatCurrencyBRL(p.costPrice)}
+                          </td>
+                        )}
                         <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-amber-400">
                           {formatCurrencyBRL(p.salePrice)}
                         </td>
-                        <td className="py-3 px-4 font-mono tabular-nums text-right text-xs text-zinc-300">
-                          <div>{formatPercent(markup)} mkp</div>
-                          <div className="text-emerald-400">{formatPercent(margin)} mg</div>
-                        </td>
+                        {canViewCostData && (
+                          <td className="py-3 px-4 font-mono tabular-nums text-right text-xs text-zinc-300">
+                            <div>{formatPercent(markup)} mkp</div>
+                            <div className="text-emerald-400">{formatPercent(margin)} mg</div>
+                          </td>
+                        )}
                         <td className="py-3 px-4 text-center font-mono tabular-nums text-xs">
                           {p.stockQty <= 0 ? (
                             <span className="inline-flex items-center gap-1 font-semibold text-red-400">
@@ -659,34 +697,38 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                             >
                               <Tag className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(p)}
-                              className="p-1 text-zinc-400 hover:text-white rounded"
-                              title="Editar peça"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            {confirmDeleteId === p.id ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void onDeleteProduct(p.id);
-                                  setConfirmDeleteId(null);
-                                }}
-                                className="px-2 py-1 text-[11px] font-semibold bg-red-600 text-white rounded"
-                              >
-                                Confirmar
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(p.id)}
-                                className="p-1 text-zinc-500 hover:text-red-400 rounded"
-                                title="Excluir peça"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                            {canManageProducts && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(p)}
+                                  className="p-1 text-zinc-400 hover:text-white rounded"
+                                  title="Editar peça"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                {confirmDeleteId === p.id ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void onDeleteProduct(p.id);
+                                      setConfirmDeleteId(null);
+                                    }}
+                                    className="px-2 py-1 text-[11px] font-semibold bg-red-600 text-white rounded"
+                                  >
+                                    Confirmar
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(p.id)}
+                                    className="p-1 text-zinc-500 hover:text-red-400 rounded"
+                                    title="Excluir peça"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>
@@ -725,10 +767,30 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                 Cobertura sobre o estoque ideal (2x mínimo) e orçamento estimado para reposição
               </p>
             </div>
-            <div className="text-xs font-mono text-red-400 font-semibold">
-              Custo total de reposição: {formatCurrencyBRL(inventoryMetrics.replenishmentTotalCost)}
-            </div>
+            {canViewCostData && (
+              <div className="text-xs font-mono text-red-400 font-semibold">
+                Custo total de reposição: {formatCurrencyBRL(inventoryMetrics.replenishmentTotalCost)}
+              </div>
+            )}
           </div>
+          {canManageProducts && (
+            <div className="flex flex-wrap items-end gap-3 border-b border-zinc-800 px-5 py-3">
+              <label className="text-[11px] text-zinc-400">
+                Motivo obrigatório do ajuste
+                <input
+                  type="text"
+                  value={inventoryAdjustmentReason}
+                  onChange={(event) => setInventoryAdjustmentReason(event.target.value)}
+                  maxLength={120}
+                  placeholder="Ex.: recebimento de compra, contagem física..."
+                  className="mt-1 block w-72 rounded-lg border border-zinc-800 bg-[#18181B] px-3 py-2 text-xs text-white"
+                />
+              </label>
+              {inventoryAdjustmentError && (
+                <span role="alert" className="text-xs text-red-300">{inventoryAdjustmentError}</span>
+              )}
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -737,8 +799,8 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                   <th className="py-3 px-4 text-center">Atual / Mínimo</th>
                   <th className="py-3 px-4">Cobertura</th>
                   <th className="py-3 px-4">Situação</th>
-                  <th className="py-3 px-4 text-right">Custo Reposição</th>
-                  <th className="py-3 px-4 text-right">Ajuste Rápido</th>
+                  {canViewCostData && <th className="py-3 px-4 text-right">Custo Reposição</th>}
+                  {canManageProducts && <th className="py-3 px-4 text-right">Ajuste Rápido</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/70">
@@ -783,38 +845,29 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                         <span className="text-emerald-400">Saudável</span>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono text-zinc-200">
-                      {row.replenishmentCost > 0 ? formatCurrencyBRL(row.replenishmentCost) : '—'}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onUpdateProduct(row.product.id, {
-                            sku: row.product.sku,
-                            barcode: row.product.barcode || '',
-                            name: row.product.name,
-                            category: row.product.category,
-                            size: row.product.size,
-                            color: row.product.color,
-                            supplier: row.product.supplier,
-                            costPrice: row.product.costPrice,
-                            salePrice: row.product.salePrice,
-                            stockQty: row.product.stockQty + 2,
-                            minStockQty: row.product.minStockQty,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#18181B] border border-zinc-700 hover:border-amber-400 rounded-lg"
-                      >
-                        <PackageCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        +2 un.
-                      </button>
-                    </td>
+                    {canViewCostData && (
+                      <td className="py-3 px-4 text-right font-mono text-zinc-200">
+                        {row.replenishmentCost > 0 ? formatCurrencyBRL(row.replenishmentCost) : '—'}
+                      </td>
+                    )}
+                    {canManageProducts && (
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          disabled={inventoryAdjustmentReason.trim().length < 3}
+                          onClick={() => void handleInventoryAdjustment(row.product, 2)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#18181B] border border-zinc-700 hover:border-amber-400 disabled:cursor-not-allowed disabled:opacity-40 rounded-lg"
+                        >
+                          <PackageCheck className="w-3.5 h-3.5 text-emerald-400" />
+                          +2 un.
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {stockRows.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-zinc-500">
+                    <td colSpan={canManageProducts && canViewCostData ? 6 : canManageProducts || canViewCostData ? 5 : 4} className="py-8 text-center text-zinc-500">
                       Cadastre peças para acompanhar os níveis de estoque.
                     </td>
                   </tr>
@@ -825,7 +878,7 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
         </div>
       )}
 
-      {subTab === 'precificacao' && (
+      {canViewCostData && subTab === 'precificacao' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 bg-[#111114] border border-zinc-800 rounded-xl p-6 space-y-4">
             <div className="border-b border-zinc-800 pb-3">
@@ -973,7 +1026,7 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
       )}
 
       {/* Modal: Cadastrar / Editar Peça */}
-      {showProdModal && (
+      {canManageProducts && showProdModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-[#111114] border border-amber-500/35 rounded-2xl w-full max-w-2xl p-6 my-8">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
@@ -1422,6 +1475,12 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
                 </span>
               </div>
 
+              {saleError && (
+                <div role="alert" className="rounded-lg border border-red-800 bg-red-950/30 px-3 py-2 text-xs text-red-200">
+                  {saleError}
+                </div>
+              )}
+
               <div className="flex justify-end gap-3 pt-3 border-t border-zinc-800">
                 <button type="button" onClick={() => setShowSaleModal(false)} className="px-4 py-2 text-xs font-medium text-zinc-300 bg-zinc-800 rounded-lg">
                   Cancelar
@@ -1459,8 +1518,12 @@ export const CatalogSalesView: React.FC<CatalogSalesViewProps> = ({
             setScannerOpen(false);
           } else {
             setScannerOpen(false);
-            openCreateModal(undefined, undefined, code);
-            setScanNotice(`Código ${code} não cadastrado — aberto modal para cadastro rápido.`);
+            if (canManageProducts) {
+              openCreateModal(undefined, undefined, code);
+              setScanNotice(`Código ${code} não cadastrado — aberto modal para cadastro rápido.`);
+            } else {
+              setScanNotice(`Código ${code} não cadastrado. Solicite o cadastro à pessoa responsável pelo catálogo.`);
+            }
           }
         }}
       />

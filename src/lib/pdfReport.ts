@@ -682,8 +682,8 @@ export function downloadTechnicalSecurityAuditPdf(params: {
         String(diagnostic.metrics.blockedLoginsCount),
       ],
       [
-        'Idade do Último Checkpoint',
-        diagnostic.metrics.backupAgeDays === null ? 'Sem checkpoint' : `${diagnostic.metrics.backupAgeDays} dia(s)`,
+        'Idade do Último Hash de Contagens',
+        diagnostic.metrics.checkpointAgeDays === null ? 'Sem registro' : `${diagnostic.metrics.checkpointAgeDays} dia(s)`,
         'Total Eventos Auditados',
         String(auditLogsCount),
       ],

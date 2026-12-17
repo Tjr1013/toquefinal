@@ -70,11 +70,11 @@ export interface AuthorizedSellerAccount {
   email: string;
   role: UserRoleMode;
   status: SellerAccessStatus;
-  passwordSalt: string;
-  passwordHash: string;
-  pinSalt: string;
-  pinHash: string;
-  pinEnabled: boolean;
+  passwordSalt?: string;
+  passwordHash?: string;
+  pinSalt?: string;
+  pinHash?: string;
+  pinEnabled?: boolean;
   sellerProfileId?: string;
   commissionPercent: number;
   monthlyGoal: number;
@@ -92,7 +92,7 @@ export interface OperatorSession {
   displayName: string;
   role: UserRoleMode;
   isMaster: boolean;
-  authMode: 'google_cloud' | 'master_credentials' | 'seller_credentials';
+  authMode: 'google_cloud';
   sellerAccountId?: string;
   authenticatedAt: string;
 }
@@ -101,6 +101,7 @@ export type ActiveTab =
   | 'overview'
   | 'annual'
   | 'sellers'
+  | 'attendance'
   | 'catalog'
   | 'quotes'
   | 'pricing'
@@ -164,6 +165,7 @@ export interface BoutiqueSeller {
 export interface AuditLogEntry {
   id: string;
   ownerId: string;
+  actorUid?: string;
   actorName: string;
   actorEmail?: string;
   actorRole: UserRoleMode;

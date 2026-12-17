@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  PackageCheck,
   CalendarClock,
-  FileText,
   Search,
+  FileText,
   ShoppingBag,
   Users,
   X,
@@ -10,17 +11,19 @@ import {
 import {
   BoutiqueAppointment,
   BoutiqueClient,
+  BoutiqueConsignment,
   BoutiqueProduct,
   PromissoryNote,
 } from '../types/finance';
-import { formatCurrencyBRL, formatDateBR } from '../lib/financeEngine';
+import { buildGlobalSearchResults, GlobalSearchTab } from '../lib/globalSearch';
 
 interface GlobalSearchBarProps {
   clients: BoutiqueClient[];
   notes: PromissoryNote[];
   products: BoutiqueProduct[];
   appointments: BoutiqueAppointment[];
-  onNavigateTab: (tab: 'clients' | 'notes' | 'catalog' | 'appointments') => void;
+  consignments: BoutiqueConsignment[];
+  onNavigateTab: (tab: GlobalSearchTab) => void;
 }
 
 export function GlobalSearchBar({
@@ -28,6 +31,7 @@ export function GlobalSearchBar({
   notes,
   products,
   appointments,
+  consignments,
   onNavigateTab,
 }: GlobalSearchBarProps) {
   const [queryText, setQueryText] = useState('');
@@ -49,85 +53,13 @@ export function GlobalSearchBar({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const results = useMemo(() => {
-    const q = queryText.trim().toLowerCase();
-    if (!q) return [];
-    const out: {
-      id: string;
-      type: string;
-      title: string;
-      subtitle: string;
-      tab: 'clients' | 'notes' | 'catalog' | 'appointments';
-      icon: 'client' | 'note' | 'product' | 'apt';
-    }[] = [];
-
-    clients
-      .filter((c) => c.name.toLowerCase().includes(q) || c.recordCode.toLowerCase().includes(q))
-      .slice(0, 4)
-      .forEach((c) =>
-        out.push({
-          id: `c-${c.id}`,
-          type: 'Cliente',
-          title: c.name,
-          subtitle: `${c.recordCode} · Tam ${c.preferredSize}`,
-          tab: 'clients',
-          icon: 'client',
-        })
-      );
-
-    notes
-      .filter((n) => n.clientName.toLowerCase().includes(q) || n.notes.toLowerCase().includes(q))
-      .slice(0, 4)
-      .forEach((n) =>
-        out.push({
-          id: `n-${n.id}`,
-          type: 'Promissória',
-          title: `${n.clientName} (${formatCurrencyBRL(n.totalAmount)})`,
-          subtitle: `Abertura ${formatDateBR(n.openingDate)} · ${n.installmentsCount}x`,
-          tab: 'notes',
-          icon: 'note',
-        })
-      );
-
-    products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-          p.category.toLowerCase().includes(q)
-      )
-      .slice(0, 4)
-      .forEach((p) =>
-        out.push({
-          id: `p-${p.id}`,
-          type: 'Peça',
-          title: p.name,
-          subtitle: `${p.sku} · Tam ${p.size} · ${formatCurrencyBRL(p.salePrice)}`,
-          tab: 'catalog',
-          icon: 'product',
-        })
-      );
-
-    appointments
-      .filter((a) => a.clientName.toLowerCase().includes(q) || a.sellerName.toLowerCase().includes(q))
-      .slice(0, 3)
-      .forEach((a) =>
-        out.push({
-          id: `a-${a.id}`,
-          type: 'Atendimento',
-          title: `${a.clientName} — ${a.serviceType}`,
-          subtitle: `${formatDateBR(a.date)} ${a.startTime} · ${a.sellerName}`,
-          tab: 'appointments',
-          icon: 'apt',
-        })
-      );
-
-    return out;
-  }, [queryText, clients, notes, products, appointments]);
+  const results = useMemo(
+    () => buildGlobalSearchResults(queryText, { clients, notes, products, appointments, consignments }),
+    [queryText, clients, notes, products, appointments, consignments]
+  );
 
   return (
-    <div className="relative w-full max-w-xs hidden md:block">
+    <div className="relative w-full min-w-0 max-w-[min(16rem,42vw)]">
       <div className="relative">
         <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
         <input
@@ -139,7 +71,7 @@ export function GlobalSearchBar({
             setQueryText(e.target.value);
             setOpen(true);
           }}
-          placeholder="Buscar cliente, peça, nota... (Ctrl+K)"
+          placeholder="Buscar cliente, peça, nota, consignado... (Ctrl+K)"
           className="w-full pl-8 pr-7 py-1.5 text-xs bg-[#18181B] border border-zinc-800 focus:border-red-600 rounded-lg text-zinc-100 placeholder-zinc-500 focus:outline-none"
         />
         {queryText && (
@@ -175,7 +107,8 @@ export function GlobalSearchBar({
                   {r.icon === 'client' && <Users className="w-3.5 h-3.5 text-red-400 shrink-0" />}
                   {r.icon === 'note' && <FileText className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                   {r.icon === 'product' && <ShoppingBag className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                  {r.icon === 'apt' && <CalendarClock className="w-3.5 h-3.5 text-zinc-300 shrink-0" />}
+                  {r.icon === 'appointment' && <CalendarClock className="w-3.5 h-3.5 text-zinc-300 shrink-0" />}
+                  {r.icon === 'consignment' && <PackageCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-white truncate">{r.title}</div>
                     <div className="text-[11px] text-zinc-400 truncate">

@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -57,8 +58,20 @@ import {
   VALIDATION_LIMITS,
   WhatsappLogCategory,
 } from '../types/finance';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  AttendanceDay,
+  AttendanceEvent,
+  AttendancePunchType,
+  AttendanceSchedule,
+  EmployeeAttendanceData,
+  EmployeeClockAccess,
+  OwnerAttendanceData,
+} from '../types/attendance';
+import { httpsCallable } from 'firebase/functions';
+import { auth, db, functions, handleFirestoreError, OperationType } from './firebase';
 import { addDaysISO, addMonthsISO, formatDateBR, todayISO } from './financeEngine';
+import { getAdjustedStockQuantity, StockAdjustmentError, validateStockAdjustment } from './inventoryEngine';
+import { BoutiqueSaleError, BoutiqueSaleInput, prepareBoutiqueSale } from './salesEngine';
 
 function cleanStr(val: string | undefined | null, max: number): string {
   return String(val ?? '').trim().slice(0, max);
@@ -1000,6 +1013,40 @@ export async function updateProduct(
   }
 }
 
+export async function adjustProductStock(
+  uid: string,
+  productId: string,
+  delta: number,
+  reason: string
+): Promise<number> {
+  const cleanReason = validateStockAdjustment(delta, reason);
+
+  const productRef = doc(db, 'products', productId);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(productRef);
+      if (!snapshot.exists()) {
+        throw new StockAdjustmentError('A peça não existe mais no catálogo.');
+      }
+
+      const product = snapshot.data() as BoutiqueProduct;
+      if (product.ownerId !== uid) {
+        throw new StockAdjustmentError('A peça não pertence a esta loja.');
+      }
+      const nextQty = getAdjustedStockQuantity(product.stockQty, delta);
+
+      transaction.update(productRef, {
+        stockQty: nextQty,
+        updatedAt: serverTimestamp(),
+      });
+      return nextQty;
+    });
+  } catch (error) {
+    if (error instanceof StockAdjustmentError) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
+  }
+}
+
 export async function deleteProduct(productId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'products', productId));
@@ -1216,11 +1263,6 @@ export async function createSellerAccessAccount(
       email: cleanStr(input.email, VALIDATION_LIMITS.EMAIL_MAX).toLowerCase(),
       role: 'vendedora',
       status: input.status,
-      passwordSalt: cleanStr(input.passwordSalt, 64),
-      passwordHash: cleanStr(input.passwordHash, 128),
-      pinSalt: cleanStr(input.pinSalt, 64),
-      pinHash: cleanStr(input.pinHash, 128),
-      pinEnabled: Boolean(input.pinEnabled),
       sellerProfileId: cleanId(input.sellerProfileId),
       commissionPercent: Number(Math.max(0, Math.min(100, input.commissionPercent)).toFixed(1)),
       monthlyGoal: Number(Math.max(0, input.monthlyGoal).toFixed(2)),
@@ -1255,25 +1297,6 @@ export async function updateSellerAccessStatus(
   }
 }
 
-export async function updateSellerAccessCredentials(
-  accessId: string,
-  patch: Partial<AuthorizedSellerAccount>
-): Promise<void> {
-  try {
-    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (patch.passwordSalt !== undefined) payload.passwordSalt = cleanStr(patch.passwordSalt, 64);
-    if (patch.passwordHash !== undefined) payload.passwordHash = cleanStr(patch.passwordHash, 128);
-    if (patch.pinSalt !== undefined) payload.pinSalt = cleanStr(patch.pinSalt, 64);
-    if (patch.pinHash !== undefined) payload.pinHash = cleanStr(patch.pinHash, 128);
-    if (patch.pinEnabled !== undefined) payload.pinEnabled = Boolean(patch.pinEnabled);
-    if (patch.lastLoginAt !== undefined) payload.lastLoginAt = cleanStr(patch.lastLoginAt, 40);
-    if (patch.notes !== undefined) payload.notes = cleanStr(patch.notes, VALIDATION_LIMITS.NOTES_MAX);
-    await updateDoc(doc(db, 'sellerAccess', accessId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `sellerAccess/${accessId}`);
-  }
-}
-
 export async function deleteSellerAccessAccount(accessId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'sellerAccess', accessId));
@@ -1298,28 +1321,143 @@ export async function recordAuditLog(
     status?: 'sucesso' | 'alerta' | 'bloqueado';
   }
 ): Promise<void> {
-  const ref = doc(collection(db, 'auditLogs'));
-  try {
-    const payload: Record<string, unknown> = {
-      ownerId: uid,
-      actorName: cleanStr(input.actorName, VALIDATION_LIMITS.SHORT_TEXT_MAX) || 'Gestora Boutique',
-      actorRole: input.actorRole,
-      action: cleanStr(input.action, 80) || 'OPERACAO',
-      entity: cleanStr(input.entity, 80) || 'sistema',
-      entityId: cleanId(input.entityId),
-      summary: cleanStr(input.summary, VALIDATION_LIMITS.NOTES_MAX) || 'Ação registrada',
-      status: input.status || 'sucesso',
-      occurredAt: new Date().toISOString().slice(0, 38),
-      createdAt: serverTimestamp(),
-    };
-    if (input.actorEmail) payload.actorEmail = cleanStr(input.actorEmail, VALIDATION_LIMITS.EMAIL_MAX);
-    if (input.actionType) payload.actionType = input.actionType;
-    if (input.targetLabel) payload.targetLabel = cleanStr(input.targetLabel, VALIDATION_LIMITS.NAME_MAX);
-    if (input.details) payload.details = cleanStr(input.details, VALIDATION_LIMITS.NOTES_MAX);
-    await setDoc(ref, payload);
-  } catch {
-    // Non-blocking audit log recording
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid || !currentUser.emailVerified || !currentUser.email) {
+    throw new Error('Uma sessão Firebase verificada é necessária para gravar a auditoria.');
   }
+  try {
+    const auditAction = httpsCallable(functions, 'auditUserAction');
+    await auditAction({
+      action: input.action,
+      actionType: input.actionType,
+      entity: input.entity,
+      entityId: input.entityId,
+      targetLabel: input.targetLabel,
+      summary: input.summary,
+      details: input.details,
+      status: input.status,
+    });
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`Não foi possível registrar a auditoria no servidor: ${error.message}`);
+    }
+    throw new Error('Não foi possível registrar a auditoria no servidor.');
+  }
+}
+
+export async function resolveCloudOperatorAccess(): Promise<{
+  ownerId: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  actorRole: UserRoleMode;
+  sellerAccessId: string;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified || !currentUser.email) {
+    throw new Error('Uma conta Firebase verificada é necessária.');
+  }
+  try {
+    const resolveAccess = httpsCallable(functions, 'resolveCloudOperatorAccess');
+    const result = await resolveAccess();
+    const data = result.data as {
+      ownerId?: unknown;
+      actorUid?: unknown;
+      actorEmail?: unknown;
+      actorName?: unknown;
+      actorRole?: unknown;
+      sellerAccessId?: unknown;
+    };
+    if (
+      typeof data.ownerId !== 'string' ||
+      data.actorUid !== currentUser.uid ||
+      data.actorEmail !== currentUser.email.trim().toLowerCase() ||
+      typeof data.actorName !== 'string' ||
+      (data.actorRole !== 'dono_gestor' && data.actorRole !== 'vendedora') ||
+      typeof data.sellerAccessId !== 'string'
+    ) {
+      throw new Error('O servidor retornou uma autorização incompleta.');
+    }
+    return {
+      ownerId: data.ownerId,
+      actorUid: currentUser.uid,
+      actorEmail: currentUser.email.trim().toLowerCase(),
+      actorName: data.actorName,
+      actorRole: data.actorRole,
+      sellerAccessId: data.sellerAccessId,
+    };
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`Não foi possível validar o acesso no servidor: ${error.message}`);
+    }
+    throw new Error('Não foi possível validar o acesso no servidor.');
+  }
+}
+
+export async function resolveEmployeeClockAccess(): Promise<EmployeeClockAccess> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified || !currentUser.email) {
+    throw new Error('Uma conta Firebase verificada é necessária para acessar o ponto.');
+  }
+  try {
+    const resolveAccess = httpsCallable(functions, 'resolveEmployeeClockAccess');
+    const result = await resolveAccess();
+    const data = result.data as { employeeName?: unknown; sellerAccessId?: unknown };
+    if (
+      typeof data.employeeName !== 'string' ||
+      typeof data.sellerAccessId !== 'string' ||
+      !data.sellerAccessId
+    ) {
+      throw new Error('O servidor retornou uma autorização de ponto incompleta.');
+    }
+    return { employeeName: data.employeeName, sellerAccessId: data.sellerAccessId };
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`Não foi possível validar o acesso restrito ao ponto: ${error.message}`);
+    }
+    throw new Error('Não foi possível validar o acesso restrito ao ponto.');
+  }
+}
+
+export async function getEmployeeAttendance(): Promise<EmployeeAttendanceData> {
+  const getAttendance = httpsCallable(functions, 'getEmployeeAttendance');
+  const result = await getAttendance();
+  return result.data as EmployeeAttendanceData;
+}
+
+export async function recordAttendancePunch(
+  action: Exclude<AttendancePunchType, 'owner_correction'>
+): Promise<{ day: AttendanceDay; eventId: string; occurredAt: string }> {
+  const recordPunch = httpsCallable(functions, 'recordAttendancePunch');
+  const result = await recordPunch({ action });
+  return result.data as { day: AttendanceDay; eventId: string; occurredAt: string };
+}
+
+export async function getOwnerAttendanceData(params: {
+  startDate: string;
+  endDate: string;
+}): Promise<OwnerAttendanceData> {
+  const getAttendance = httpsCallable(functions, 'getOwnerAttendanceData');
+  const result = await getAttendance(params);
+  return result.data as OwnerAttendanceData;
+}
+
+export async function updateAttendanceSchedule(params: {
+  sellerAccessId: string;
+  timezone: string;
+  weeklyMinutesByDay: number[];
+}): Promise<void> {
+  const updateSchedule = httpsCallable(functions, 'updateAttendanceSchedule');
+  await updateSchedule(params);
+}
+
+export async function correctAttendanceDay(params: {
+  dayId: string;
+  workedSeconds: number;
+  reason: string;
+}): Promise<void> {
+  const correctDay = httpsCallable(functions, 'correctAttendanceDay');
+  await correctDay(params);
 }
 
 export async function queryAuditLogsByDateRange(params: {
@@ -1354,111 +1492,129 @@ export async function queryAuditLogsByDateRange(params: {
 
 export async function recordBoutiqueSale(
   uid: string,
-  input: {
-    clientName: string;
-    clientDocument: string;
-    clientPhone: string;
-    paymentMethod: 'avista' | 'cartao' | 'promissoria';
-    accountId: string;
-    sellerName?: string;
-    roomLabel?: string;
-    installmentsCount: number;
-    firstDueDate: string;
-    interestRateMonthly: number;
-    items: { product: BoutiqueProduct; quantity: number; unitPrice: number }[];
-    discount: number;
-    notes: string;
-  }
+  input: BoutiqueSaleInput
 ): Promise<void> {
-  const batch = writeBatch(db);
+  const prepared = prepareBoutiqueSale(input, uid);
   const today = todayISO();
-  const subtotal = input.items.reduce((s, item) => s + item.unitPrice * item.quantity, 0);
-  const finalTotal = Number(Math.max(0.01, subtotal - Math.max(0, input.discount)).toFixed(2));
-  const summaryText = input.items
-    .map((i) => `${i.quantity}x ${i.product.name} (${i.product.size})`)
-    .join(', ');
   const clientName = cleanStr(input.clientName, VALIDATION_LIMITS.NAME_MAX) || 'Cliente Boutique';
   const sellerName = cleanStr(input.sellerName, VALIDATION_LIMITS.SHORT_TEXT_MAX);
+  const productRefs = prepared.items.map((item) => doc(db, 'products', item.product.id));
+  const noteRef = input.paymentMethod === 'promissoria' ? doc(collection(db, 'promissoryNotes')) : null;
+  const installmentCount = input.paymentMethod === 'promissoria' ? input.installmentsCount : 0;
+  const installmentRefs = Array.from(
+    { length: installmentCount },
+    () => doc(collection(db, 'installments'))
+  );
+  const txRef = input.paymentMethod === 'promissoria' ? null : doc(collection(db, 'transactions'));
 
-  for (const item of input.items) {
-    const newQty = Math.max(0, item.product.stockQty - item.quantity);
-    batch.update(doc(db, 'products', item.product.id), {
-      stockQty: newQty,
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  if (input.paymentMethod === 'promissoria') {
-    const noteRef = doc(collection(db, 'promissoryNotes'));
-    const count = Math.max(1, Math.min(VALIDATION_LIMITS.MAX_INSTALLMENTS, Math.round(input.installmentsCount)));
-    const firstDueDate = cleanDate(input.firstDueDate, addMonthsISO(today, 1));
-    const per = Number((finalTotal / count).toFixed(2));
-
-    batch.set(noteRef, {
-      ownerId: uid,
-      clientName,
-      clientDocument: cleanStr(input.clientDocument, VALIDATION_LIMITS.DOC_MAX),
-      clientPhone: cleanStr(input.clientPhone, VALIDATION_LIMITS.PHONE_MAX),
-      openingDate: today,
-      firstDueDate,
-      totalAmount: finalTotal,
-      installmentsCount: count,
-      interestRateMonthly: Math.max(0, Math.min(100, Number(input.interestRateMonthly) || 0)),
-      accountId: cleanId(input.accountId),
-      sellerName,
-      roomLabel: cleanStr(input.roomLabel, 60),
-      status: 'ativa',
-      source: 'manual',
-      notes: cleanStr([summaryText, input.notes].filter(Boolean).join(' · '), VALIDATION_LIMITS.NOTES_MAX),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    for (let i = 0; i < count; i++) {
-      const instRef = doc(collection(db, 'installments'));
-      const amt = i === count - 1 ? Number((finalTotal - per * (count - 1)).toFixed(2)) : per;
-      batch.set(instRef, {
-        ownerId: uid,
-        noteId: noteRef.id,
-        clientName,
-        openingDate: today,
-        installmentNumber: i + 1,
-        totalInstallments: count,
-        amount: amt,
-        paidAmount: 0,
-        dueDate: addMonthsISO(firstDueDate, i),
-        paidDate: '',
-        status: 'pendente',
-        notes: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } else {
-    const txRef = doc(collection(db, 'transactions'));
-    batch.set(txRef, {
-      ownerId: uid,
-      type: 'receita',
-      costType: 'variavel',
-      category: input.paymentMethod === 'cartao' ? 'Venda Cartão Boutique' : 'Venda à Vista Boutique',
-      description: cleanStr(`Venda Boutique: ${summaryText}`, VALIDATION_LIMITS.NOTES_MAX),
-      counterparty: clientName,
-      sellerName,
-      accountId: cleanId(input.accountId),
-      noteId: '',
-      installmentId: '',
-      amount: finalTotal,
-      dueDate: today,
-      paidDate: today,
-      status: 'pago',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
+  const firstDueDate = cleanDate(input.firstDueDate, addMonthsISO(today, 1));
+  const installmentAmount = Number((prepared.finalTotal / Math.max(1, installmentCount)).toFixed(2));
 
   try {
-    await batch.commit();
+    await runTransaction(db, async (transaction) => {
+      const productSnapshots = await Promise.all(productRefs.map((productRef) => transaction.get(productRef)));
+
+      productSnapshots.forEach((snapshot, index) => {
+        const item = prepared.items[index];
+        if (!snapshot.exists()) {
+          throw new BoutiqueSaleError(`A peça "${item.product.name}" não existe mais no catálogo.`);
+        }
+        const currentProduct = snapshot.data() as BoutiqueProduct;
+        if (currentProduct.ownerId !== uid) {
+          throw new BoutiqueSaleError(`A peça "${item.product.name}" não pertence a esta loja.`);
+        }
+        if (!Number.isInteger(currentProduct.stockQty) || currentProduct.stockQty < item.quantity) {
+          throw new BoutiqueSaleError(
+            `Estoque insuficiente para "${currentProduct.name}". Disponível: ${currentProduct.stockQty}; solicitado: ${item.quantity}.`
+          );
+        }
+        if (Number(currentProduct.salePrice) !== item.unitPrice) {
+          throw new BoutiqueSaleError(`O preço de "${currentProduct.name}" foi alterado. Atualize o carrinho e tente novamente.`);
+        }
+      });
+
+      productSnapshots.forEach((snapshot, index) => {
+        transaction.update(productRefs[index], {
+          stockQty: (snapshot.data() as BoutiqueProduct).stockQty - prepared.items[index].quantity,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      if (noteRef) {
+        const count = installmentCount;
+        transaction.set(noteRef, {
+          ownerId: uid,
+          clientName,
+          clientDocument: cleanStr(input.clientDocument, VALIDATION_LIMITS.DOC_MAX),
+          clientPhone: cleanStr(input.clientPhone, VALIDATION_LIMITS.PHONE_MAX),
+          openingDate: today,
+          firstDueDate,
+          totalAmount: prepared.finalTotal,
+          installmentsCount: count,
+          interestRateMonthly: Math.max(0, Math.min(100, Number(input.interestRateMonthly) || 0)),
+          accountId: cleanId(input.accountId),
+          sellerName,
+          roomLabel: cleanStr(input.roomLabel, 60),
+          status: 'ativa',
+          source: 'manual',
+          notes: cleanStr([
+            prepared.summaryText,
+            prepared.discount > 0 ? `Desconto: R$ ${prepared.discount.toFixed(2)}` : '',
+            input.notes,
+          ].filter(Boolean).join(' · '), VALIDATION_LIMITS.NOTES_MAX),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        installmentRefs.forEach((installmentRef, index) => {
+          const amount =
+            index === count - 1
+              ? Number((prepared.finalTotal - installmentAmount * (count - 1)).toFixed(2))
+              : installmentAmount;
+          transaction.set(installmentRef, {
+            ownerId: uid,
+            noteId: noteRef.id,
+            clientName,
+            openingDate: today,
+            installmentNumber: index + 1,
+            totalInstallments: count,
+            amount,
+            paidAmount: 0,
+            dueDate: addMonthsISO(firstDueDate, index),
+            paidDate: '',
+            status: 'pendente',
+            notes: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+      } else if (txRef) {
+        transaction.set(txRef, {
+          ownerId: uid,
+          type: 'receita',
+          costType: 'variavel',
+          category: input.paymentMethod === 'cartao' ? 'Venda Cartão Boutique' : 'Venda à Vista Boutique',
+          description: cleanStr(
+            `Venda Boutique: ${prepared.summaryText}; subtotal R$ ${prepared.subtotal.toFixed(2)}; desconto R$ ${prepared.discount.toFixed(2)}`,
+            VALIDATION_LIMITS.NOTES_MAX
+          ),
+          counterparty: clientName,
+          sellerName,
+          accountId: cleanId(input.accountId),
+          noteId: '',
+          installmentId: '',
+          amount: prepared.finalTotal,
+          dueDate: today,
+          paidDate: today,
+          status: 'pago',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+    });
   } catch (error) {
+    if (error instanceof BoutiqueSaleError) throw error;
     handleFirestoreError(error, OperationType.WRITE, 'products');
   }
 }

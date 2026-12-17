@@ -1,6 +1,7 @@
 import {
   BoutiqueAppointment,
   BoutiqueClient,
+  BoutiqueConsignment,
   BoutiqueInventoryMetrics,
   BoutiqueProduct,
   ClientSummary,
@@ -12,6 +13,19 @@ import {
 } from '../types/finance';
 import { formatCurrencyBRL, formatDateBR, formatPercent, todayISO } from './financeEngine';
 
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => {
+    const entities: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    };
+    return entities[character];
+  });
+}
+
 export function exportFullJsonBackup(payload: {
   businessName: string;
   clients: BoutiqueClient[];
@@ -21,6 +35,7 @@ export function exportFullJsonBackup(payload: {
   accounts: FinancialAccount[];
   transactions: FinancialTransaction[];
   appointments: BoutiqueAppointment[];
+  consignments: BoutiqueConsignment[];
 }): void {
   const backup = {
     app: 'Gestão Toque Final',
@@ -35,6 +50,7 @@ export function exportFullJsonBackup(payload: {
       accounts: payload.accounts.length,
       transactions: payload.transactions.length,
       appointments: payload.appointments.length,
+      consignments: payload.consignments.length,
     },
     data: payload,
   };
@@ -60,13 +76,14 @@ export function printExecutiveBoutiqueReport(params: {
   alertMaxDays: number;
 }): void {
   const { businessName, metrics, inventoryMetrics, alerts30to45, clientSummaries, alertMinDays, alertMaxDays } = params;
+  const safeBusinessName = escapeHtml(businessName);
 
   const alertsRowsHtml = alerts30to45.length
     ? alerts30to45
         .map(
           (a) => `
         <tr>
-          <td>${a.clientName}</td>
+          <td>${escapeHtml(a.clientName)}</td>
           <td>${formatDateBR(a.openingDate)}</td>
           <td>${a.installmentNumber}/${a.totalInstallments}</td>
           <td>${formatDateBR(a.dueDate)}</td>
@@ -82,7 +99,7 @@ export function printExecutiveBoutiqueReport(params: {
     .map(
       (c) => `
       <tr>
-        <td>${c.clientName}</td>
+        <td>${escapeHtml(c.clientName)}</td>
         <td>${c.notesCount}</td>
         <td style="text-align:right">${formatCurrencyBRL(c.totalIssued)}</td>
         <td style="text-align:right">${formatCurrencyBRL(c.totalPaid)}</td>
@@ -96,7 +113,7 @@ export function printExecutiveBoutiqueReport(params: {
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
-  <title>Relatório Executivo - ${businessName}</title>
+  <title>Relatório Executivo - ${safeBusinessName}</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; color: #111827; padding: 32px; max-width: 960px; margin: 0 auto; }
     .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #dc2626; padding-bottom: 14px; margin-bottom: 24px; }
@@ -117,7 +134,7 @@ export function printExecutiveBoutiqueReport(params: {
 <body>
   <div class="header">
     <div>
-      <h1 class="title">GESTÃO TOQUE FINAL — ${businessName}</h1>
+      <h1 class="title">GESTÃO TOQUE FINAL — ${safeBusinessName}</h1>
       <div class="sub">Relatório Gerencial, Crediário de Promissórias & Estoque Boutique</div>
     </div>
     <div class="sub">Emitido em ${formatDateBR(todayISO())}</div>

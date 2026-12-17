@@ -7,6 +7,7 @@ interface TopBarFiltersProps {
   sellersList: string[];
   sellerFilter: string;
   activeRole: UserRoleMode;
+  canAccessAllSellersFilter: boolean;
   canSwitchRole: boolean;
   isMasterSession: boolean;
   operatorLabel?: string;
@@ -23,6 +24,7 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
   sellersList,
   sellerFilter,
   activeRole,
+  canAccessAllSellersFilter,
   canSwitchRole,
   isMasterSession,
   operatorLabel,
@@ -34,29 +36,36 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
   onLockScreen,
   onOpenSettings,
 }) => {
-  const isFiltered = sellerFilter !== ALL_SELLERS_FILTER;
+  const isFiltered = canAccessAllSellersFilter && sellerFilter !== ALL_SELLERS_FILTER;
 
   return (
     <div className="bg-[#111114]/95 border-b border-zinc-800 px-5 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
       {/* Left: Vendedora Filter Only (Provador filter removed) */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1.5 bg-[#18181B] border border-zinc-800 rounded-lg px-2.5 py-1.5">
-          <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="text-zinc-400 hidden sm:inline">Vendedora:</span>
-          <select
-            value={sellerFilter}
-            onChange={(e) => onChangeSellerFilter(e.target.value)}
-            aria-label="Filtrar por Vendedora"
-            className="bg-transparent text-xs font-semibold text-white focus:outline-none cursor-pointer"
-          >
-            <option value={ALL_SELLERS_FILTER}>Todas Vendedoras</option>
-            {sellersList.map((seller) => (
-              <option key={seller} value={seller}>
-                {seller}
-              </option>
-            ))}
-          </select>
-        </div>
+        {canAccessAllSellersFilter ? (
+          <div className="flex items-center gap-1.5 bg-[#18181B] border border-zinc-800 rounded-lg px-2.5 py-1.5">
+            <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="text-zinc-400 hidden sm:inline">Vendedora:</span>
+            <select
+              value={sellerFilter}
+              onChange={(e) => onChangeSellerFilter(e.target.value)}
+              aria-label="Filtrar por Vendedora"
+              className="bg-transparent text-xs font-semibold text-white focus:outline-none cursor-pointer"
+            >
+              <option value={ALL_SELLERS_FILTER}>Todas Vendedoras</option>
+              {sellersList.map((seller) => (
+                <option key={seller} value={seller}>
+                  {seller}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] border border-zinc-800 text-[11px] text-zinc-300">
+            <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            Minha carteira: <strong className="text-white">{operatorLabel || 'Vendedora atual'}</strong>
+          </span>
+        )}
 
         {isFiltered && (
           <button

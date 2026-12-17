@@ -7,13 +7,9 @@ import {
   Calculator,
   CalendarRange,
   CheckCircle2,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   FileText,
-  KeyRound,
   Lock,
-  Mail,
   MessageCircle,
   Palette,
   ScanBarcode,
@@ -31,11 +27,6 @@ import { MAX_BOUTIQUE_SELLERS, ThemeVariant } from '../types/finance';
 
 interface AuthGateProps {
   onSignIn: () => Promise<void>;
-  onOperatorSignIn: (params: {
-    email: string;
-    password: string;
-    pin: string;
-  }) => Promise<void>;
   loading: boolean;
   error: string | null;
 }
@@ -97,17 +88,10 @@ const SHOWCASE_MODULES: Record<
   },
 };
 
-export function AuthGate({ onSignIn, onOperatorSignIn, loading, error }: AuthGateProps) {
+export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
   const [landingTheme, setLandingTheme] = useState<ThemeVariant>('branco_ouro_rubi');
   const [activeShowcase, setActiveShowcase] = useState<ShowcaseKey>('clientes');
   const [heroImgError, setHeroImgError] = useState(false);
-
-  // Login Conta Mestre / Vendedora Autorizada
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginPin, setLoginPin] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [localAuthBusy, setLocalAuthBusy] = useState(false);
 
   // Simulador interativo de precificação para loja de roupas
   const [simPieceCost, setSimPieceCost] = useState(145);
@@ -162,20 +146,6 @@ export function AuthGate({ onSignIn, onOperatorSignIn, loading, error }: AuthGat
 
   const currentShowcase = SHOWCASE_MODULES[activeShowcase];
 
-  const handleOperatorSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalAuthBusy(true);
-    try {
-      await onOperatorSignIn({
-        email: loginEmail,
-        password: loginPassword,
-        pin: loginPin,
-      });
-    } finally {
-      setLocalAuthBusy(false);
-    }
-  };
-
   const scrollToLoginPanel = () => {
     const el = document.getElementById('acesso-boutique');
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -228,7 +198,7 @@ export function AuthGate({ onSignIn, onOperatorSignIn, loading, error }: AuthGat
           <button
             type="button"
             onClick={scrollToLoginPanel}
-            disabled={loading || localAuthBusy}
+            disabled={loading}
             className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Entrar na Loja
@@ -377,10 +347,10 @@ export function AuthGate({ onSignIn, onOperatorSignIn, loading, error }: AuthGat
                         isLight ? 'text-zinc-950' : 'text-white'
                       }`}
                     >
-                      Entrar com Conta Mestre ou Vendedora Liberada
+                      Acesso seguro ao painel
                     </h2>
                     <p className={`text-xs mt-0.5 ${isLight ? 'text-zinc-600' : 'text-zinc-400'}`}>
-                      Vendedoras só conseguem entrar após cadastro e aprovação explícita da Conta Mestre.
+                      Entre com a conta Google verificada do proprietário. O acesso de funcionárias será liberado após a implantação do espaço de trabalho seguro.
                     </p>
                   </div>
                   <UserCheck className="w-6 h-6 text-[#D4AF37] shrink-0" />
@@ -393,112 +363,14 @@ export function AuthGate({ onSignIn, onOperatorSignIn, loading, error }: AuthGat
                   </div>
                 )}
 
-                <form onSubmit={handleOperatorSubmit} className="space-y-3.5">
-                  <div>
-                    <label
-                      className={`block text-xs font-semibold mb-1 ${
-                        isLight ? 'text-zinc-700' : 'text-zinc-300'
-                      }`}
-                    >
-                      E-mail da Conta Mestre ou Vendedora *
-                    </label>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="email"
-                        required
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="email@boutique.com"
-                        className={`w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border ${
-                          isLight
-                            ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950'
-                            : 'bg-[#18181B] border-zinc-700 text-white'
-                        }`}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label
-                        className={`block text-xs font-semibold mb-1 ${
-                          isLight ? 'text-zinc-700' : 'text-zinc-300'
-                        }`}
-                      >
-                        Senha *
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          value={loginPassword}
-                          onChange={(e) => setLoginPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className={`w-full pl-3 pr-9 py-2.5 text-sm rounded-xl border ${
-                            isLight
-                              ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950'
-                              : 'bg-[#18181B] border-zinc-700 text-white'
-                          }`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
-                          tabIndex={-1}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label
-                        className={`block text-xs font-semibold mb-1 ${
-                          isLight ? 'text-zinc-700' : 'text-zinc-300'
-                        }`}
-                      >
-                        PIN de Segurança
-                      </label>
-                      <div className="relative">
-                        <KeyRound className="w-4 h-4 text-[#D4AF37] absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="password"
-                          value={loginPin}
-                          onChange={(e) => setLoginPin(e.target.value)}
-                          placeholder="PIN mestre ou vendedora"
-                          className={`w-full pl-9 pr-3 py-2.5 text-sm font-mono rounded-xl border ${
-                            isLight
-                              ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950'
-                              : 'bg-[#18181B] border-zinc-700 text-white'
-                          }`}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={loading || localAuthBusy}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
-                  >
-                    <Lock className="w-4 h-4" />
-                    <span>{localAuthBusy ? 'Validando Credenciais...' : 'Entrar com E-mail, Senha & PIN'}</span>
-                  </button>
-                </form>
-
-                <div className="relative flex items-center py-1">
-                  <div className={`flex-grow border-t ${isLight ? 'border-zinc-200' : 'border-zinc-800'}`} />
-                  <span className={`px-3 text-[11px] uppercase tracking-wider ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
-                    ou sincronização em nuvem
-                  </span>
-                  <div className={`flex-grow border-t ${isLight ? 'border-zinc-200' : 'border-zinc-800'}`} />
+                <div className={`rounded-xl border px-3 py-3 text-xs ${isLight ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-amber-700/60 bg-amber-950/30 text-amber-100'}`}>
+                  Senhas e PINs armazenados no navegador não são uma forma segura de autenticação. O login local foi desativado; a autorização é verificada no servidor.
                 </div>
 
                 <button
                   type="button"
                   onClick={onSignIn}
-                  disabled={loading || localAuthBusy}
+                  disabled={loading}
                   className={`w-full inline-flex items-center justify-center gap-2.5 px-5 py-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
                     isLight
                       ? 'bg-[#FAF9F6] text-zinc-900 border-zinc-300 hover:border-amber-500'
@@ -523,7 +395,7 @@ export function AuthGate({ onSignIn, onOperatorSignIn, loading, error }: AuthGat
                       d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
                     />
                   </svg>
-                  <span>{loading ? 'Conectando...' : 'Conectar Nuvem Google (Conta Mestre ou Autorizada)'}</span>
+                  <span>{loading ? 'Conectando...' : 'Entrar com Google verificado'}</span>
                 </button>
               </div>
             </div>

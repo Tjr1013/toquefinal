@@ -176,6 +176,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 accounts,
                 transactions,
                 appointments,
+                consignments,
               })
             }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-[#18181B] border border-zinc-700 hover:border-zinc-500 rounded-lg whitespace-nowrap"
@@ -195,6 +196,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 accounts,
                 transactions,
                 appointments,
+                consignments,
               })
             }
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap"
