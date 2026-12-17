@@ -19,6 +19,7 @@ import {
   Camera,
   ClipboardList,
   Cloud,
+  Clock3,
   FileSignature,
   FileSpreadsheet,
   FileText,
@@ -55,16 +56,12 @@ import {
 } from './lib/financeEngine';
 import { computeAllClientScores } from './lib/clientScoreEngine';
 import { BoutiqueSecurityDiagnostic, runBoutiqueSecurityDiagnostic } from './lib/auditEngine';
+import { getAdjustedStockQuantity, validateStockAdjustment } from './lib/inventoryEngine';
+import { prepareBoutiqueSale } from './lib/salesEngine';
 import {
-  authenticateOperatorCredentials,
-  authorizeGoogleEmail,
-  buildSellerCredentialsResetPatch,
   createSellerAccessPayload,
-  drainPendingAccessAuditEvents,
   loadLocalSellerAccessAccounts,
-  loadOperatorSession,
   saveLocalSellerAccessAccounts,
-  saveOperatorSession,
 } from './lib/authRegistry';
 import {
   buildLocalAuditEntry,
@@ -89,6 +86,7 @@ import {
   createSeller,
   createSellerAccessAccount,
   createTransaction,
+  adjustProductStock,
   deleteAccount,
   deleteAppointment,
   deleteClientCascade,
@@ -113,6 +111,8 @@ import {
   queryAuditLogsByDateRange,
   recordAuditLog,
   recordBoutiqueSale,
+  resolveCloudOperatorAccess,
+  resolveEmployeeClockAccess,
   recordInstallmentPayment,
   revertInstallmentPayment,
   seedSamplePortfolio,
@@ -125,7 +125,6 @@ import {
   updateProduct,
   updateQuoteStatus,
   updateSeller,
-  updateSellerAccessCredentials,
   updateSellerAccessStatus,
   updateUserSettings,
 } from './lib/firestoreService';
@@ -170,6 +169,7 @@ import {
   UserRoleMode,
   WhatsappDispatchLog,
 } from './types/finance';
+import { EmployeeClockAccess } from './types/attendance';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
 import { OverviewDashboard } from './components/OverviewDashboard';
@@ -199,11 +199,14 @@ import { LookbookMediaView } from './components/LookbookMediaView';
 import { AuditReviewReminderAlert } from './components/AuditReviewReminderAlert';
 import { ConsignmentView } from './components/ConsignmentView';
 import { PricingView } from './components/PricingView';
+import { EmployeeTimeClock } from './components/EmployeeTimeClock';
+import { TimeClockDashboard } from './components/TimeClockDashboard';
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   overview: 'Visão Geral & Indicadores',
   annual: 'Relatórios Anuais (12 Meses)',
   sellers: 'Vendedoras & Metas (Máx. 5)',
+  attendance: 'Ponto & Banco de Horas',
   catalog: 'Catálogo, PDV & Código de Barras',
   stock: 'Controle de Estoque & Reposição',
   clients: 'Registro Geral & Ficha de Clientes',
@@ -251,7 +254,7 @@ const DEFAULT_DIAGNOSTIC: BoutiqueSecurityDiagnostic = {
     maxSellers: MAX_BOUTIQUE_SELLERS,
     blockedLoginsCount: 0,
     unconfirmedAppointmentsCount: 0,
-    backupAgeDays: null,
+    checkpointAgeDays: null,
     pinEnabled: false,
   },
 };
@@ -259,9 +262,8 @@ const DEFAULT_DIAGNOSTIC: BoutiqueSecurityDiagnostic = {
 function AppContent() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [operatorSession, setOperatorSession] = useState<OperatorSession | null>(() =>
-    loadOperatorSession()
-  );
+  const [operatorSession, setOperatorSession] = useState<OperatorSession | null>(null);
+  const [clockOnlyAccess, setClockOnlyAccess] = useState<EmployeeClockAccess | null>(null);
   const [sellerAccessAccounts, setSellerAccessAccounts] = useState<AuthorizedSellerAccount[]>(() =>
     loadLocalSellerAccessAccounts()
   );
@@ -301,8 +303,8 @@ function AppContent() {
   const [seeding, setSeeding] = useState(false);
   const [diagnostic, setDiagnostic] = useState<BoutiqueSecurityDiagnostic>(DEFAULT_DIAGNOSTIC);
 
-  const isAuthenticated = Boolean(user || operatorSession);
-  const isMasterSession = Boolean(operatorSession?.isMaster);
+  const isAuthenticated = Boolean(user && operatorSession?.authMode === 'google_cloud');
+  const isMasterSession = Boolean(user && operatorSession?.isMaster);
   const activeRole: UserRoleMode = isMasterSession
     ? profile?.activeRole || 'dono_gestor'
     : 'vendedora';
@@ -312,9 +314,12 @@ function AppContent() {
     [activeRole, isMasterSession]
   );
 
-  const activeUid = user?.uid || (isMasterSession ? 'master-local' : operatorSession?.email || 'local-op');
+  const activeUid = user?.uid || '';
   const operatorEmail = operatorSession?.email || user?.email || '';
   const operatorDisplayName = operatorSession?.displayName || profile?.displayName || operatorEmail;
+  const dataSellerFilter = capabilities.canAccessAllSellersFilter
+    ? sellerFilter
+    : operatorDisplayName || '__unassigned_seller__';
 
   // Persist local state helper (used when authenticated via Master/Seller credentials without Firebase Auth user)
   const updateLocalDb = (updater: (prev: LocalBoutiqueState) => LocalBoutiqueState) => {
@@ -337,25 +342,6 @@ function AppContent() {
     setLegalTerms(next.legalTerms);
     setLookbooks(next.lookbooks);
     setConsignments(next.consignments);
-  };
-
-  // Helper to flush any queued login/blocked-attempt audit events
-  const flushQueuedAccessAudits = async (cloudUid?: string | null) => {
-    const queued = drainPendingAccessAuditEvents();
-    if (queued.length === 0) return;
-    if (cloudUid) {
-      for (const ev of queued) {
-        await recordAuditLog(cloudUid, ev);
-      }
-    } else {
-      updateLocalDb((prev) => ({
-        ...prev,
-        auditLogs: [
-          ...queued.map((ev) => buildLocalAuditEntry('master-local', ev)),
-          ...prev.auditLogs,
-        ].slice(0, 400),
-      }));
-    }
   };
 
   // Apply active color theme
@@ -412,21 +398,42 @@ function AppContent() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
-        const knownAccounts = loadLocalSellerAccessAccounts();
-        const check = authorizeGoogleEmail(firebaseUser.email, knownAccounts);
-        if (!check.allowed) {
-          setAuthError(check.reason);
+        let access: Awaited<ReturnType<typeof resolveCloudOperatorAccess>>;
+        try {
+          access = await resolveCloudOperatorAccess();
+        } catch (error) {
+          try {
+            const clockAccess = await resolveEmployeeClockAccess();
+            setClockOnlyAccess(clockAccess);
+            setAuthError(null);
+            setUser(null);
+            setOperatorSession(null);
+            setAuthReady(true);
+            return;
+          } catch {
+            // Fall through to the standard access-denied state when clock-only access is not granted.
+          }
+          setAuthError(error instanceof Error ? error.message : 'Esta conta não possui acesso liberado.');
           await signOut(auth);
           setUser(null);
-          await flushQueuedAccessAudits(null);
+          setOperatorSession(null);
+          setClockOnlyAccess(null);
           setAuthReady(true);
           return;
         }
+        setClockOnlyAccess(null);
+        const operator: OperatorSession = {
+          email: access.actorEmail,
+          displayName: access.actorName,
+          role: access.actorRole,
+          isMaster: access.actorRole === 'dono_gestor',
+          authMode: 'google_cloud',
+          sellerAccountId: access.sellerAccessId || undefined,
+          authenticatedAt: new Date().toISOString(),
+        };
         setAuthError(null);
         setUser(firebaseUser);
-        setOperatorSession(check.session);
-        saveOperatorSession(check.session);
-        setAuthReady(true);
+        setOperatorSession(operator);
         try {
           const p = await ensureUserProfile(
             firebaseUser.uid,
@@ -434,20 +441,31 @@ function AppContent() {
             firebaseUser.displayName || ''
           );
           setProfile(p);
-          await flushQueuedAccessAudits(firebaseUser.uid);
-        } catch {
-          // Handled via ErrorBoundary if fatal
+          await recordAuditLog(firebaseUser.uid, {
+            actorName: access.actorName,
+            actorEmail: access.actorEmail,
+            actorRole: access.actorRole,
+            action: 'SESSAO_GOOGLE_AUTENTICADA',
+            actionType: 'LOGIN',
+            entity: 'seguranca',
+            summary: `Sessão Firebase individual autenticada para ${access.actorName}.`,
+            status: 'sucesso',
+          });
+          setAuthReady(true);
+        } catch (error) {
+          setAuthError(error instanceof Error ? error.message : 'Não foi possível registrar a sessão com segurança.');
+          setProfile(null);
+          setUser(null);
+          setOperatorSession(null);
+          await signOut(auth);
+          setAuthReady(true);
+          return;
         }
       } else {
         setUser(null);
+        setOperatorSession(null);
+        setClockOnlyAccess(null);
         setAuthReady(true);
-        const savedSession = loadOperatorSession();
-        if (savedSession && savedSession.authMode !== 'google_cloud') {
-          setOperatorSession(savedSession);
-        } else if (savedSession?.authMode === 'google_cloud') {
-          saveOperatorSession(null);
-          setOperatorSession(null);
-        }
       }
     });
     return unsub;
@@ -499,7 +517,6 @@ function AppContent() {
     setLookbooks(loaded.lookbooks);
     setConsignments(loaded.consignments);
     setDataLoading(false);
-    void flushQueuedAccessAudits(null);
   }, [authReady, user, operatorSession, activeUid]);
 
   // Subscribe to Firestore collections strictly gated on authReady && uid
@@ -685,6 +702,11 @@ function AppContent() {
     () => resolveUniqueSellersList({ sellers, appointments, notes, transactions }),
     [sellers, appointments, notes, transactions]
   );
+  const scopedSellersList = capabilities.canAccessAllSellersFilter
+    ? sellersList
+    : operatorDisplayName
+      ? [operatorDisplayName]
+      : [];
 
   const notesMap = useMemo(() => {
     const m = new Map<string, PromissoryNote>();
@@ -699,30 +721,132 @@ function AppContent() {
 
   // Scoped datasets filtered exclusively by Vendedora
   const scopedNotes = useMemo(
-    () => filterNotesByGlobalScope(notes, sellerFilter),
-    [notes, sellerFilter]
+    () => filterNotesByGlobalScope(notes, dataSellerFilter, capabilities.canAccessAllSellersFilter),
+    [notes, dataSellerFilter, capabilities.canAccessAllSellersFilter]
   );
 
   const scopedInstallments = useMemo(
-    () => filterInstallmentsByGlobalScope(computedInstallments, notesMap, sellerFilter),
-    [computedInstallments, notesMap, sellerFilter]
+    () => filterInstallmentsByGlobalScope(
+      computedInstallments,
+      notesMap,
+      dataSellerFilter,
+      capabilities.canAccessAllSellersFilter
+    ),
+    [computedInstallments, notesMap, dataSellerFilter, capabilities.canAccessAllSellersFilter]
   );
 
   const scopedAppointments = useMemo(
-    () => filterAppointmentsByGlobalScope(appointments, sellerFilter),
-    [appointments, sellerFilter]
+    () => filterAppointmentsByGlobalScope(
+      appointments,
+      dataSellerFilter,
+      capabilities.canAccessAllSellersFilter
+    ),
+    [appointments, dataSellerFilter, capabilities.canAccessAllSellersFilter]
   );
 
   const scopedTransactions = useMemo(
-    () => filterTransactionsByGlobalScope(transactions, sellerFilter),
-    [transactions, sellerFilter]
+    () => filterTransactionsByGlobalScope(
+      transactions,
+      dataSellerFilter,
+      notesMap,
+      capabilities.canAccessAllSellersFilter
+    ),
+    [transactions, dataSellerFilter, notesMap, capabilities.canAccessAllSellersFilter]
   );
 
+  const scopedClientRecords = useMemo(() => {
+    const sKey = normalizeFilterKey(dataSellerFilter);
+    if (capabilities.canAccessAllSellersFilter && (!sKey || sKey === ALL_SELLERS_FILTER)) return clientRecords;
+    return clientRecords.filter((record) => normalizeFilterKey(record.sellerName) === sKey);
+  }, [capabilities.canAccessAllSellersFilter, clientRecords, dataSellerFilter]);
+
   const scopedConsignments = useMemo(() => {
-    const sKey = normalizeFilterKey(sellerFilter);
-    if (!sKey || sKey === ALL_SELLERS_FILTER) return consignments;
-    return consignments.filter((c) => !c.sellerName || normalizeFilterKey(c.sellerName) === sKey);
-  }, [consignments, sellerFilter]);
+    const sKey = normalizeFilterKey(dataSellerFilter);
+    if (capabilities.canAccessAllSellersFilter && (!sKey || sKey === ALL_SELLERS_FILTER)) return consignments;
+    return consignments.filter((c) => normalizeFilterKey(c.sellerName) === sKey);
+  }, [capabilities.canAccessAllSellersFilter, consignments, dataSellerFilter]);
+
+  const scopedQuotes = useMemo(() => {
+    const sKey = normalizeFilterKey(dataSellerFilter);
+    if (capabilities.canAccessAllSellersFilter && (!sKey || sKey === ALL_SELLERS_FILTER)) return quotes;
+    return quotes.filter((quote) => normalizeFilterKey(quote.sellerName) === sKey);
+  }, [capabilities.canAccessAllSellersFilter, quotes, dataSellerFilter]);
+
+  const scopedLookbooks = useMemo(() => {
+    const sKey = normalizeFilterKey(dataSellerFilter);
+    if (capabilities.canAccessAllSellersFilter && (!sKey || sKey === ALL_SELLERS_FILTER)) return lookbooks;
+    return lookbooks.filter((item) => normalizeFilterKey(item.sellerName) === sKey);
+  }, [capabilities.canAccessAllSellersFilter, dataSellerFilter, lookbooks]);
+
+  const scopedLegalTerms = useMemo(() => {
+    const sKey = normalizeFilterKey(dataSellerFilter);
+    if (capabilities.canAccessAllSellersFilter && (!sKey || sKey === ALL_SELLERS_FILTER)) return legalTerms;
+    return legalTerms.filter((term) => normalizeFilterKey(term.witnessSellerName) === sKey);
+  }, [capabilities.canAccessAllSellersFilter, dataSellerFilter, legalTerms]);
+
+  const scopedClients = useMemo(() => {
+    const scopedClientIds = new Set([
+      ...scopedAppointments.map((appointment) => appointment.clientId),
+      ...scopedClientRecords.map((record) => record.clientId),
+      ...scopedConsignments.map((consignment) => consignment.clientId),
+      ...scopedQuotes.map((quote) => quote.clientId),
+      ...scopedLookbooks.map((item) => item.clientId),
+      ...scopedLegalTerms.map((term) => term.clientId),
+    ]);
+    const scopedClientNames = new Set(scopedNotes.map((note) => normalizeFilterKey(note.clientName)));
+    if (capabilities.canAccessAllSellersFilter && dataSellerFilter === ALL_SELLERS_FILTER) {
+      return clients;
+    }
+    const clientNameCounts = new Map<string, number>();
+    for (const client of clients) {
+      const key = normalizeFilterKey(client.name);
+      clientNameCounts.set(key, (clientNameCounts.get(key) || 0) + 1);
+    }
+    return clients.filter((client) => (
+      scopedClientIds.has(client.id) ||
+      (scopedClientNames.has(normalizeFilterKey(client.name)) &&
+        clientNameCounts.get(normalizeFilterKey(client.name)) === 1)
+    ));
+  }, [
+    capabilities.canAccessAllSellersFilter,
+    clients,
+    dataSellerFilter,
+    scopedAppointments,
+    scopedClientRecords,
+    scopedConsignments,
+    scopedLegalTerms,
+    scopedLookbooks,
+    scopedNotes,
+    scopedQuotes,
+  ]);
+
+  const scopedWhatsappLogs = useMemo(() => {
+    if (capabilities.canAccessAllSellersFilter && dataSellerFilter === ALL_SELLERS_FILTER) {
+      return whatsappLogs;
+    }
+    const clientNameCounts = new Map<string, number>();
+    const clientPhoneCounts = new Map<string, number>();
+    for (const client of clients) {
+      const nameKey = normalizeFilterKey(client.name);
+      const phoneKey = client.whatsapp.replace(/\D/g, '');
+      clientNameCounts.set(nameKey, (clientNameCounts.get(nameKey) || 0) + 1);
+      if (phoneKey) clientPhoneCounts.set(phoneKey, (clientPhoneCounts.get(phoneKey) || 0) + 1);
+    }
+    const clientNames = new Set(
+      scopedClients
+        .map((client) => normalizeFilterKey(client.name))
+        .filter((name) => clientNameCounts.get(name) === 1)
+    );
+    const clientPhones = new Set(
+      scopedClients
+        .map((client) => client.whatsapp.replace(/\D/g, ''))
+        .filter((phone) => phone && clientPhoneCounts.get(phone) === 1)
+    );
+    return whatsappLogs.filter((log) => (
+      clientNames.has(normalizeFilterKey(log.clientName)) ||
+      clientPhones.has(log.clientWhatsapp.replace(/\D/g, ''))
+    ));
+  }, [capabilities.canAccessAllSellersFilter, clients, dataSellerFilter, scopedClients, whatsappLogs]);
 
   const activeConsignmentsCount = useMemo(
     () =>
@@ -750,17 +874,32 @@ function AppContent() {
   const clientScoresResult = useMemo(
     () =>
       computeAllClientScores({
-        clients,
+        clients: scopedClients,
         notes: scopedNotes,
         installments: scopedInstallments,
         appointments: scopedAppointments,
       }),
-    [clients, scopedNotes, scopedInstallments, scopedAppointments]
+    [scopedClients, scopedNotes, scopedInstallments, scopedAppointments]
   );
 
   const inventoryMetrics = useMemo(
     () => computeBoutiqueInventoryMetrics(products),
     [products]
+  );
+
+  const dashboardInventoryMetrics = useMemo(
+    () => capabilities.canViewCostData
+      ? inventoryMetrics
+      : {
+          ...inventoryMetrics,
+          inventoryCostValue: 0,
+          inventoryRetailValue: 0,
+          potentialGrossProfit: 0,
+          averageMarkupPct: 0,
+          averageGrossMarginPct: 0,
+          replenishmentTotalCost: 0,
+        },
+    [capabilities.canViewCostData, inventoryMetrics]
   );
 
   const stockRows = useMemo(
@@ -769,8 +908,13 @@ function AppContent() {
   );
 
   const metrics = useMemo(
-    () => computeFinancialMetrics(scopedNotes, scopedInstallments, accounts, scopedTransactions),
-    [scopedNotes, scopedInstallments, accounts, scopedTransactions]
+    () => computeFinancialMetrics(
+      scopedNotes,
+      scopedInstallments,
+      capabilities.canViewCostData ? accounts : [],
+      scopedTransactions
+    ),
+    [scopedNotes, scopedInstallments, capabilities.canViewCostData, accounts, scopedTransactions]
   );
 
   const monthlyData = useMemo(
@@ -804,24 +948,24 @@ function AppContent() {
   );
 
   const sellerPerformance = useMemo(
-    () => computeSellerPerformance(appointments, notes, transactions, sellers),
-    [appointments, notes, transactions, sellers]
+    () => computeSellerPerformance(scopedAppointments, scopedNotes, scopedTransactions, sellers),
+    [scopedAppointments, scopedNotes, scopedTransactions, sellers]
   );
 
   const efficiencyTips = useMemo(
-    () => buildEfficiencyTips(transactions),
-    [transactions]
+    () => buildEfficiencyTips(scopedTransactions),
+    [scopedTransactions]
   );
 
   const delinquencyRisk = useMemo(
     () =>
       computeDelinquencyRiskSummary({
-        clients,
+        clients: scopedClients,
         notes: scopedNotes,
         installments: scopedInstallments,
         appointments: scopedAppointments,
       }),
-    [clients, scopedNotes, scopedInstallments, scopedAppointments]
+    [scopedClients, scopedNotes, scopedInstallments, scopedAppointments]
   );
 
   const completedAppointmentsCount = useMemo(
@@ -853,6 +997,7 @@ function AppContent() {
       accounts,
       transactions,
       appointments,
+      consignments,
       sellers,
       sellerAccessAccounts,
       auditLogs,
@@ -873,6 +1018,7 @@ function AppContent() {
     accounts,
     transactions,
     appointments,
+    consignments,
     sellers,
     sellerAccessAccounts,
     auditLogs,
@@ -881,10 +1027,10 @@ function AppContent() {
   const overviewDossierClient = useMemo((): BoutiqueClient | null => {
     if (!overviewDossierClientName) return null;
     const targetKey = overviewDossierClientName.trim().toLowerCase();
-    const existing = clients.find((c) => c.name.trim().toLowerCase() === targetKey);
+    const existing = scopedClients.find((c) => c.name.trim().toLowerCase() === targetKey);
     if (existing) return existing;
-    const noteMatch = notes.find((n) => n.clientName.trim().toLowerCase() === targetKey);
-    const aptMatch = appointments.find((a) => a.clientName.trim().toLowerCase() === targetKey);
+    const noteMatch = scopedNotes.find((n) => n.clientName.trim().toLowerCase() === targetKey);
+    const aptMatch = scopedAppointments.find((a) => a.clientName.trim().toLowerCase() === targetKey);
     return {
       id: `note-client-${targetKey}`,
       ownerId: activeUid,
@@ -904,7 +1050,7 @@ function AppContent() {
       createdAt: noteMatch?.openingDate || '',
       updatedAt: noteMatch?.openingDate || '',
     };
-  }, [overviewDossierClientName, clients, notes, appointments, activeUid]);
+  }, [overviewDossierClientName, scopedClients, scopedNotes, scopedAppointments, activeUid]);
 
   const logAudit = async (input: {
     action: string;
@@ -916,53 +1062,16 @@ function AppContent() {
     details?: string;
     status?: 'sucesso' | 'alerta' | 'bloqueado';
   }) => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !user) {
+      throw new Error('Uma sessão autenticada é necessária para registrar a auditoria.');
+    }
     const actorPayload = {
       actorName: operatorDisplayName || 'Operador Boutique',
       actorEmail: operatorEmail,
       actorRole: activeRole,
       ...input,
     };
-    if (user) {
-      await recordAuditLog(user.uid, actorPayload);
-    } else {
-      updateLocalDb((prev) => ({
-        ...prev,
-        auditLogs: [buildLocalAuditEntry(activeUid, actorPayload), ...prev.auditLogs].slice(0, 400),
-      }));
-    }
-  };
-
-  const handleOperatorSignIn = async (params: {
-    email: string;
-    password: string;
-    pin: string;
-  }) => {
-    setAuthError(null);
-    const res = await authenticateOperatorCredentials({
-      email: params.email,
-      password: params.password,
-      pin: params.pin,
-      sellerAccounts: sellerAccessAccounts,
-    });
-    if (!res.ok) {
-      setAuthError(res.error);
-      await flushQueuedAccessAudits(user?.uid || null);
-      return;
-    }
-
-    setOperatorSession(res.session);
-    if (res.session.sellerAccountId) {
-      const nowIso = new Date().toISOString();
-      const updated = sellerAccessAccounts.map((a) =>
-        a.id === res.session.sellerAccountId ? { ...a, lastLoginAt: nowIso } : a
-      );
-      setSellerAccessAccounts(updated);
-      saveLocalSellerAccessAccounts(updated);
-      if (user) {
-        await updateSellerAccessCredentials(res.session.sellerAccountId, { lastLoginAt: nowIso });
-      }
-    }
+    await recordAuditLog(user.uid, actorPayload);
   };
 
   const handleSignIn = async () => {
@@ -982,21 +1091,34 @@ function AppContent() {
   };
 
   const handleSignOut = async () => {
-    await logAudit({
-      action: 'LOGOUT_OPERADOR',
-      actionType: 'LOGIN',
-      entity: 'seguranca',
-      targetLabel: operatorEmail,
-      summary: `Sessão encerrada por ${operatorDisplayName} (${operatorEmail}).`,
-      status: 'sucesso',
-    });
-    saveOperatorSession(null);
-    setOperatorSession(null);
-    setPinLocked(false);
-    setAuthError(null);
-    if (user) {
-      await signOut(auth);
+    try {
+      await logAudit({
+        action: 'LOGOUT_OPERADOR',
+        actionType: 'LOGIN',
+        entity: 'seguranca',
+        targetLabel: operatorEmail,
+        summary: `Sessão encerrada por ${operatorDisplayName} (${operatorEmail}).`,
+        status: 'sucesso',
+      });
+    } finally {
+      setOperatorSession(null);
+      setPinLocked(false);
+      setAuthError(null);
+      if (user) {
+        await signOut(auth);
+      }
     }
+  };
+
+  const handleSecureLock = () => {
+    setPendingRoleAfterPin(null);
+    if (user) {
+      void handleSignOut().catch((error) => {
+        setAuthError(error instanceof Error ? error.message : 'Falha ao encerrar a sessão.');
+      });
+      return;
+    }
+    setPinLocked(true);
   };
 
   const persistProfilePatch = async (data: Partial<UserProfile>) => {
@@ -1103,8 +1225,6 @@ function AppContent() {
   const handleCreateSellerAccess = async (input: {
     name: string;
     email: string;
-    password: string;
-    pin?: string;
     commissionPercent: number;
     monthlyGoal: number;
     whatsapp: string;
@@ -1118,8 +1238,6 @@ function AppContent() {
       ownerId: activeUid,
       name: input.name,
       email: input.email,
-      password: input.password,
-      pin: input.pin,
       commissionPercent: input.commissionPercent,
       monthlyGoal: input.monthlyGoal,
       whatsapp: input.whatsapp,
@@ -1218,35 +1336,6 @@ function AppContent() {
     });
   };
 
-  const handleResetSellerAccessCredentials = async (
-    accessId: string,
-    params: { newPassword?: string; newPin?: string }
-  ) => {
-    if (!isMasterSession) return;
-    const target = sellerAccessAccounts.find((a) => a.id === accessId);
-    const patch = await buildSellerCredentialsResetPatch(params);
-    if (Object.keys(patch).length === 0) return;
-
-    if (user) {
-      await updateSellerAccessCredentials(accessId, patch);
-    }
-    const nextAccounts = sellerAccessAccounts.map((a) =>
-      a.id === accessId ? { ...a, ...patch } : a
-    );
-    setSellerAccessAccounts(nextAccounts);
-    saveLocalSellerAccessAccounts(nextAccounts);
-
-    await logAudit({
-      action: 'REDEFINIR_SENHA_PIN_VENDEDORA',
-      actionType: 'ATUALIZADO',
-      entity: 'sellerAccess',
-      entityId: accessId,
-      targetLabel: target?.email || accessId,
-      summary: `Credenciais (senha/PIN) de ${target?.name || accessId} redefinidas pela Conta Mestre.`,
-      status: 'sucesso',
-    });
-  };
-
   const handleDeleteSellerAccess = async (accessId: string) => {
     if (!isMasterSession) return;
     const target = sellerAccessAccounts.find((a) => a.id === accessId);
@@ -1276,11 +1365,22 @@ function AppContent() {
     );
   }
 
+  if (clockOnlyAccess) {
+    return (
+      <EmployeeTimeClock
+        employeeName={clockOnlyAccess.employeeName}
+        onSignOut={async () => {
+          await signOut(auth);
+          setClockOnlyAccess(null);
+        }}
+      />
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <AuthGate
         onSignIn={handleSignIn}
-        onOperatorSignIn={handleOperatorSignIn}
         loading={authLoading}
         error={authError}
       />
@@ -1363,10 +1463,57 @@ function AppContent() {
           label: `Vendedoras (${sellers.length}/${MAX_BOUTIQUE_SELLERS})`,
           icon: <Award className="w-4 h-4" />,
         },
+        { id: 'attendance', label: 'Ponto & Banco de Horas', icon: <Clock3 className="w-4 h-4" /> },
         { id: 'governance', label: 'Mestre, Cofre & Auditoria', icon: <ShieldCheck className="w-4 h-4" /> },
       ],
     },
   ];
+
+  const handleStockAdjustment = async (
+    product: BoutiqueProduct,
+    delta: number,
+    reason: string
+  ) => {
+    const cleanReason = validateStockAdjustment(delta, reason);
+    if (user) {
+      await adjustProductStock(user.uid, product.id, delta, reason);
+      await logAudit({
+        action: 'AJUSTAR_ESTOQUE',
+        actionType: delta < 0 ? 'BAIXA' : 'CRIADO',
+        entity: 'products',
+        entityId: product.id,
+        targetLabel: product.name,
+        summary: `Estoque de "${product.name}" ajustado.`,
+        details: `Motivo: ${cleanReason}; variação: ${delta > 0 ? '+' : ''}${delta}.`,
+      });
+      return;
+    }
+
+    const currentProduct = products.find((item) => item.id === product.id);
+    if (!currentProduct) throw new Error('A peça não existe mais no catálogo.');
+    const nextQty = getAdjustedStockQuantity(currentProduct.stockQty, delta);
+    const auditPayload = {
+      actorName: operatorDisplayName || 'Operador Boutique',
+      actorEmail: operatorEmail,
+      actorRole: activeRole,
+      action: 'AJUSTAR_ESTOQUE',
+      actionType: delta < 0 ? 'BAIXA' as const : 'CRIADO' as const,
+      entity: 'products',
+      entityId: product.id,
+      targetLabel: currentProduct.name,
+      summary: `Estoque de "${currentProduct.name}" ajustado de ${currentProduct.stockQty} para ${nextQty}.`,
+      details: `Motivo: ${cleanReason}; variação: ${delta > 0 ? '+' : ''}${delta}.`,
+      status: 'sucesso' as const,
+    };
+    const auditEntry = buildLocalAuditEntry(activeUid, auditPayload);
+    updateLocalDb((prev) => ({
+      ...prev,
+      products: prev.products.map((item) =>
+        item.id === product.id ? { ...item, stockQty: nextQty } : item
+      ),
+      auditLogs: [auditEntry, ...prev.auditLogs].slice(0, 400),
+    }));
+  };
 
   const navGroups = rawNavGroups
     .map((group) => ({
@@ -1543,10 +1690,11 @@ function AppContent() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <GlobalSearchBar
-              clients={clients}
-              notes={notes}
+              clients={scopedClients}
+              notes={scopedNotes}
               products={products}
-              appointments={appointments}
+              appointments={scopedAppointments}
+              consignments={scopedConsignments}
               onNavigateTab={(tab) => setActiveTab(tab)}
             />
             <button
@@ -1582,9 +1730,10 @@ function AppContent() {
 
         {/* Sub-Header Filter Bar (Vendedora Only, Role Switcher, Theme Toggle, PIN Lock, Settings) */}
         <TopBarFilters
-          sellersList={sellersList}
-          sellerFilter={sellerFilter}
+          sellersList={scopedSellersList}
+          sellerFilter={dataSellerFilter}
           activeRole={activeRole}
+          canAccessAllSellersFilter={capabilities.canAccessAllSellersFilter}
           canSwitchRole={isMasterSession}
           isMasterSession={isMasterSession}
           operatorLabel={operatorDisplayName}
@@ -1593,10 +1742,7 @@ function AppContent() {
           onChangeSellerFilter={setSellerFilter}
           onChangeRole={handleRoleSwitch}
           onToggleTheme={handleToggleTheme}
-          onLockScreen={() => {
-            setPendingRoleAfterPin(null);
-            setPinLocked(true);
-          }}
+          onLockScreen={handleSecureLock}
           onOpenSettings={() => setSettingsOpen(true)}
         />
 
@@ -1637,10 +1783,10 @@ function AppContent() {
               {activeTab === 'overview' && (
                 <OverviewDashboard
                   metrics={metrics}
-                  inventoryMetrics={inventoryMetrics}
+                  inventoryMetrics={dashboardInventoryMetrics}
                   monthlyData={monthlyData}
                   agingData={agingData}
-                  accountBalances={accountBalances}
+                  accountBalances={capabilities.canViewCostData ? accountBalances : []}
                   clientSummaries={clientSummaries}
                   notes={scopedNotes}
                   products={products}
@@ -1657,7 +1803,8 @@ function AppContent() {
                   delinquencyRisk={delinquencyRisk}
                   clientScores={clientScoresResult.byNameMap}
                   activeRole={activeRole}
-                  sellerFilter={sellerFilter}
+                  canViewCostData={capabilities.canViewCostData}
+                  sellerFilter={dataSellerFilter}
                   storeMonthlyHours={storeMonthlyHours}
                   appointmentsCount={scopedAppointments.length}
                   completedAppointmentsCount={completedAppointmentsCount}
@@ -1785,19 +1932,21 @@ function AppContent() {
 
               {activeTab === 'catalog' && (
                 <CatalogSalesView
-                  products={products}
+                  products={capabilities.canViewCostData ? products : []}
                   inventoryMetrics={inventoryMetrics}
                   stockRows={stockRows}
-                  clients={clients}
+                  clients={scopedClients}
                   accounts={accounts}
-                  sellersList={sellersList}
-                  activeSellerDefault={sellerFilter !== ALL_SELLERS_FILTER ? sellerFilter : ''}
+                  sellersList={scopedSellersList}
+                  activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
                   defaultInterestRate={defaultInterestRate}
                   defaultCardFeePercent={profile?.defaultCardFeePercent}
                   defaultTaxPercent={profile?.defaultTaxPercent}
                   defaultCommissionPercent={profile?.defaultCommissionPercent}
                   defaultDesiredMarginPercent={profile?.defaultDesiredMarginPercent}
                   fixedMonthlyCosts={metrics.fixedCostsTotal}
+                  canManageProducts={capabilities.canManageCatalog}
+                  canViewCostData={capabilities.canViewCostData}
                   onCreateProduct={async (input) => {
                     if (user) {
                       await createProduct(user.uid, input);
@@ -1816,6 +1965,26 @@ function AppContent() {
                     });
                   }}
                   onUpdateProduct={async (productId, input) => {
+                    const previous = products.find((product) => product.id === productId);
+                    const details = previous
+                      ? (
+                          [
+                            ['Nome', previous.name, input.name],
+                            ['SKU', previous.sku, input.sku],
+                            ['Tamanho', previous.size, input.size],
+                            ['Cor', previous.color, input.color],
+                            ['Fornecedor', previous.supplier, input.supplier],
+                            ['Custo', previous.costPrice, input.costPrice],
+                            ['Preço', previous.salePrice, input.salePrice],
+                            ['Estoque', previous.stockQty, input.stockQty],
+                            ['Mínimo', previous.minStockQty, input.minStockQty],
+                          ] as [string, string | number, string | number][]
+                        )
+                          .filter(([, before, after]) => before !== after)
+                          .map(([label, before, after]) => `${label}: ${before} → ${after}`)
+                          .join('; ')
+                          .slice(0, 500)
+                      : 'Registro anterior indisponível no momento da alteração.';
                     if (user) {
                       await updateProduct(productId, input);
                     } else {
@@ -1830,7 +1999,8 @@ function AppContent() {
                       entity: 'products',
                       entityId: productId,
                       targetLabel: `${input.name} (${input.sku})`,
-                      summary: `Peça "${input.name}" atualizada (estoque ${input.stockQty}, preço R$ ${input.salePrice}).`,
+                      summary: `Peça "${input.name}" atualizada.${details ? ` Alterações: ${details}` : ''}`,
+                      details,
                     });
                   }}
                   onDeleteProduct={async (productId) => {
@@ -1853,18 +2023,19 @@ function AppContent() {
                       status: 'alerta',
                     });
                   }}
+                  onAdjustStock={handleStockAdjustment}
                   onRecordSale={async (input) => {
+                    const prepared = prepareBoutiqueSale(input, activeUid);
                     if (user) {
                       await recordBoutiqueSale(user.uid, input);
                     } else {
                       const today = todayISO();
-                      const subtotal = input.items.reduce((s, item) => s + item.unitPrice * item.quantity, 0);
-                      const finalTotal = Number(Math.max(0.01, subtotal - Math.max(0, input.discount)).toFixed(2));
-                      const summaryText = input.items.map((i) => `${i.quantity}x ${i.product.name}`).join(', ');
+                      const finalTotal = prepared.finalTotal;
+                      const summaryText = prepared.summaryText;
                       updateLocalDb((prev) => {
                         const updatedProducts = prev.products.map((p) => {
-                          const sold = input.items.find((i) => i.product.id === p.id);
-                          return sold ? { ...p, stockQty: Math.max(0, p.stockQty - sold.quantity) } : p;
+                          const sold = prepared.items.find((i) => i.product.id === p.id);
+                          return sold ? { ...p, stockQty: p.stockQty - sold.quantity } : p;
                         });
                         if (input.paymentMethod === 'promissoria') {
                           const noteId = makeLocalId('not');
@@ -1886,7 +2057,11 @@ function AppContent() {
                             roomLabel: input.roomLabel || 'Balcão Principal',
                             status: 'ativa',
                             source: 'manual',
-                            notes: [summaryText, input.notes].filter(Boolean).join(' · '),
+                            notes: [
+                              summaryText,
+                              prepared.discount > 0 ? `Desconto: R$ ${prepared.discount.toFixed(2)}` : '',
+                              input.notes,
+                            ].filter(Boolean).join(' · '),
                           };
                           const newInsts: Installment[] = Array.from({ length: count }, (_, i) => ({
                             id: makeLocalId('ins'),
@@ -1916,7 +2091,7 @@ function AppContent() {
                           type: 'receita',
                           costType: 'variavel',
                           category: input.paymentMethod === 'cartao' ? 'Venda Cartão Boutique' : 'Venda à Vista Boutique',
-                          description: `Venda Boutique: ${summaryText}`,
+                          description: `Venda Boutique: ${summaryText}; subtotal R$ ${prepared.subtotal.toFixed(2)}; desconto R$ ${prepared.discount.toFixed(2)}`,
                           counterparty: input.clientName,
                           sellerName: input.sellerName,
                           accountId: input.accountId,
@@ -1939,7 +2114,8 @@ function AppContent() {
                       actionType: 'CRIADO',
                       entity: 'sales',
                       targetLabel: input.clientName,
-                      summary: `Venda PDV (${input.paymentMethod}) para ${input.clientName} com ${input.items.length} item(ns).`,
+                      summary: `Venda PDV (${input.paymentMethod}) para ${input.clientName}: subtotal R$ ${prepared.subtotal.toFixed(2)}, desconto R$ ${prepared.discount.toFixed(2)}, total R$ ${prepared.finalTotal.toFixed(2)}.`,
+                      details: prepared.summaryText,
                     });
                   }}
                 />
@@ -1953,24 +2129,9 @@ function AppContent() {
                   notes={scopedNotes}
                   transactions={scopedTransactions}
                   appointments={scopedAppointments}
-                  onUpdateProduct={async (productId, input) => {
-                    if (user) {
-                      await updateProduct(productId, input);
-                    } else {
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        products: prev.products.map((p) => (p.id === productId ? { ...p, ...input } : p)),
-                      }));
-                    }
-                    await logAudit({
-                      action: 'AJUSTE_ESTOQUE',
-                      actionType: 'ATUALIZADO',
-                      entity: 'products',
-                      entityId: productId,
-                      targetLabel: input.name,
-                      summary: `Estoque de "${input.name}" ajustado para ${input.stockQty} un.`,
-                    });
-                  }}
+                  canViewCostData={capabilities.canViewCostData}
+                  canManageProducts={capabilities.canManageCatalog}
+                  onAdjustStock={handleStockAdjustment}
                   onOpenBarcodeLookup={() => setStockScannerOpen(true)}
                   onOpenImportProducts={() => setActiveTab('import')}
                 />
@@ -1979,25 +2140,52 @@ function AppContent() {
               {activeTab === 'clients' && (
                 <ClientsView
                   businessName={businessName}
-                  clients={clients}
-                  clientRecords={clientRecords}
+                  clients={scopedClients}
+                  clientRecords={scopedClientRecords}
                   notes={scopedNotes}
                   installments={scopedInstallments}
                   appointments={scopedAppointments}
                   consignments={scopedConsignments}
                   transactions={scopedTransactions}
-                  whatsappLogs={whatsappLogs}
-                  sellersList={sellersList}
+                  whatsappLogs={scopedWhatsappLogs}
+                  sellersList={scopedSellersList}
                   clientSummaries={clientSummaries}
                   clientScores={clientScoresResult.byNameMap}
+                  canDeleteCriticalRecords={capabilities.canDeleteCriticalRecords}
                   onCreateClient={async (input) => {
+                    let clientId: string;
                     if (user) {
-                      await createClient(user.uid, input);
+                      clientId = await createClient(user.uid, input);
                     } else {
+                      clientId = makeLocalId('cli');
                       updateLocalDb((prev) => ({
                         ...prev,
-                        clients: [{ id: makeLocalId('cli'), ownerId: activeUid, ...input }, ...prev.clients],
+                        clients: [{ id: clientId, ownerId: activeUid, ...input }, ...prev.clients],
                       }));
+                    }
+                    if (!capabilities.canAccessAllSellersFilter) {
+                      const sellerRecord = {
+                        clientId,
+                        clientName: input.name,
+                        date: todayISO(),
+                        sellerName: operatorDisplayName,
+                        recordType: 'cadastro' as const,
+                        summary: `Cliente incluída na carteira de ${operatorDisplayName}.`,
+                        piecesOfInterest: '',
+                        measurementsNote: '',
+                        nextFollowUpDate: '',
+                      };
+                      if (user) {
+                        await createClientRecord(user.uid, sellerRecord);
+                      } else {
+                        updateLocalDb((prev) => ({
+                          ...prev,
+                          clientRecords: [
+                            { id: makeLocalId('rec'), ownerId: activeUid, ...sellerRecord },
+                            ...prev.clientRecords,
+                          ],
+                        }));
+                      }
                     }
                     await logAudit({
                       action: 'CADASTRAR_CLIENTE',
@@ -2027,7 +2215,10 @@ function AppContent() {
                   }}
                   onSaveClientMeasurements={handleSaveClientMeasurements}
                   onDeleteClient={async (clientId) => {
-                    const target = clients.find((c) => c.id === clientId);
+                    if (!capabilities.canDeleteCriticalRecords) {
+                      throw new Error('Somente o perfil proprietário pode excluir cadastros de clientes.');
+                    }
+                    const target = scopedClients.find((c) => c.id === clientId);
                     if (user) {
                       await deleteClientCascade(user.uid, clientId);
                     } else {
@@ -2065,6 +2256,9 @@ function AppContent() {
                     });
                   }}
                   onDeleteRecord={async (recordId) => {
+                    if (!capabilities.canDeleteCriticalRecords) {
+                      throw new Error('Somente o perfil proprietário pode excluir fichas de clientes.');
+                    }
                     if (user) {
                       await deleteClientRecord(recordId);
                     } else {
@@ -2098,7 +2292,7 @@ function AppContent() {
               {activeTab === 'appointments' && (
                 <AppointmentsView
                   appointments={scopedAppointments}
-                  clients={clients}
+                  clients={scopedClients}
                   businessName={businessName}
                   onCreateAppointment={async (input) => {
                     if (user) {
@@ -2185,9 +2379,9 @@ function AppContent() {
               {activeTab === 'lookbook' && (
                 <LookbookMediaView
                   businessName={businessName}
-                  lookbooks={lookbooks}
-                  clients={clients}
-                  sellersList={sellersList}
+                  lookbooks={scopedLookbooks}
+                  clients={scopedClients}
+                  sellersList={scopedSellersList}
                   onCreateLook={async (input) => {
                     if (user) {
                       await createLookbookItem(user.uid, input);
@@ -2246,11 +2440,11 @@ function AppContent() {
               {activeTab === 'quotes' && (
                 <QuotesView
                   businessName={businessName}
-                  quotes={quotes}
-                  clients={clients}
+                  quotes={scopedQuotes}
+                  clients={scopedClients}
                   products={products}
-                  sellersList={sellersList}
-                  activeSellerDefault={sellerFilter !== ALL_SELLERS_FILTER ? sellerFilter : ''}
+                  sellersList={scopedSellersList}
+                  activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
                   onCreateQuote={async (input) => {
                     if (user) {
                       await createQuote(user.uid, input);
@@ -2305,8 +2499,8 @@ function AppContent() {
                   }}
                   onConvertQuoteToNote={(quote) => {
                     const matchedClient =
-                      clients.find((c) => c.id === quote.clientId) ||
-                      clients.find(
+                      scopedClients.find((c) => c.id === quote.clientId) ||
+                      scopedClients.find(
                         (c) => c.name.trim().toLowerCase() === quote.clientName.trim().toLowerCase()
                       ) || {
                         id: quote.clientId || '',
@@ -2380,9 +2574,9 @@ function AppContent() {
               {activeTab === 'legal' && (
                 <LegalTermsView
                   businessName={businessName}
-                  clients={clients}
-                  legalTerms={legalTerms}
-                  sellersList={sellersList}
+                  clients={scopedClients}
+                  legalTerms={scopedLegalTerms}
+                  sellersList={scopedSellersList}
                   onCreateTerm={async (input) => {
                     if (user) {
                       await createLegalTerm(user.uid, input);
@@ -2441,10 +2635,10 @@ function AppContent() {
                   notes={scopedNotes}
                   installments={scopedInstallments}
                   accounts={accounts}
-                  clients={clients}
+                  clients={scopedClients}
                   transactions={scopedTransactions}
-                  sellersList={sellersList}
-                  activeSellerDefault={sellerFilter !== ALL_SELLERS_FILTER ? sellerFilter : ''}
+                  sellersList={scopedSellersList}
+                  activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
                   prefillClient={prefillNoteClient}
                   defaultInterestRate={defaultInterestRate}
                   alertMinDays={alertMinDays}
@@ -2619,10 +2813,10 @@ function AppContent() {
                 <ConsignmentView
                   businessName={businessName}
                   consignments={scopedConsignments}
-                  clients={clients}
+                  clients={scopedClients}
                   products={products}
-                  sellersList={sellersList}
-                  activeSellerDefault={sellerFilter !== ALL_SELLERS_FILTER ? sellerFilter : ''}
+                  sellersList={scopedSellersList}
+                  activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
                   prefillClient={prefillConsignmentClient}
                   onCreateConsignment={async (input) => {
                     if (user) {
@@ -2688,8 +2882,8 @@ function AppContent() {
                   }}
                   onConvertConsignmentToNote={(consignment) => {
                     const matchedClient =
-                      clients.find((c) => c.id === consignment.clientId) ||
-                      clients.find(
+                      scopedClients.find((c) => c.id === consignment.clientId) ||
+                      scopedClients.find(
                         (c) =>
                           c.name.trim().toLowerCase() === consignment.clientName.trim().toLowerCase()
                       ) || {
@@ -2948,15 +3142,15 @@ function AppContent() {
 
               {activeTab === 'whatsapp' && (
                 <WhatsappHubView
-                  clients={clients}
+                  clients={scopedClients}
                   installments={scopedInstallments}
                   appointments={scopedAppointments}
                   consignments={scopedConsignments}
-                  whatsappLogs={whatsappLogs}
+                  whatsappLogs={scopedWhatsappLogs}
                   alertMinDays={alertMinDays}
                   alertMaxDays={alertMaxDays}
                   businessName={businessName}
-                  sellersList={sellersList}
+                  sellersList={scopedSellersList}
                   onLogDispatch={async (input) => {
                     const payload = {
                       ...input,
@@ -3292,6 +3486,21 @@ function AppContent() {
                 />
               )}
 
+              {activeTab === 'attendance' && isMasterSession && user && (
+                <TimeClockDashboard
+                  ownerId={user.uid}
+                  sellerAccessAccounts={sellerAccessAccounts}
+                  onRecordExport={async (rowCount) => {
+                    await logAudit({
+                      action: 'EXPORTAR_RELATORIO_PONTO',
+                      actionType: 'EXPORTACAO',
+                      entity: 'attendanceDays',
+                      summary: `Relatório de ponto exportado em CSV com ${rowCount} registro(s).`,
+                    });
+                  }}
+                />
+              )}
+
               {activeTab === 'governance' && capabilities.canManageBackupAndAudit && (
                 <AdminGovernanceView
                   businessName={businessName}
@@ -3308,6 +3517,7 @@ function AppContent() {
                   accounts={accounts}
                   transactions={transactions}
                   appointments={appointments}
+                  consignments={consignments}
                   sellers={sellers}
                   onUpdateProfile={persistProfilePatch}
                   onRecordAudit={async (input) => {
@@ -3315,7 +3525,6 @@ function AppContent() {
                   }}
                   onCreateSellerAccess={handleCreateSellerAccess}
                   onUpdateSellerAccessStatus={handleUpdateSellerAccessStatus}
-                  onResetSellerAccessCredentials={handleResetSellerAccessCredentials}
                   onDeleteSellerAccess={handleDeleteSellerAccess}
                   onQueryAuditLogsRange={
                     user
@@ -3329,10 +3538,7 @@ function AppContent() {
                   }
                   onNavigateTab={(tab) => setActiveTab(tab)}
                   onOpenSettings={() => setSettingsOpen(true)}
-                  onLockNow={() => {
-                    setPendingRoleAfterPin(null);
-                    setPinLocked(true);
-                  }}
+                  onLockNow={handleSecureLock}
                 />
               )}
             </>
@@ -3412,14 +3618,14 @@ function AppContent() {
           clientScore={clientScoresResult.byNameMap.get(
             overviewDossierClient.name.trim().toLowerCase()
           )}
-          records={clientRecords}
+          records={scopedClientRecords}
           notes={scopedNotes}
           installments={scopedInstallments}
           appointments={scopedAppointments}
           consignments={scopedConsignments}
           transactions={scopedTransactions}
-          whatsappLogs={whatsappLogs}
-          sellersList={sellersList}
+          whatsappLogs={scopedWhatsappLogs}
+          sellersList={scopedSellersList}
           onClose={() => setOverviewDossierClientName(null)}
           onOpenNewNoteForClient={(client) => {
             setOverviewDossierClientName(null);

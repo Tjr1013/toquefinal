@@ -45,7 +45,7 @@ service cloud.firestore {
     }
 
     function isOwner(ownerId) {
-      return isSignedIn() && request.auth.uid == ownerId;
+      return isVerified() && request.auth.uid == ownerId;
     }
 
     function isMasterTokenEmail() {
@@ -424,18 +424,21 @@ service cloud.firestore {
 
     function isValidAuditLog(data) {
       return data.keys().hasAll([
-          'ownerId', 'actorName', 'actorRole', 'action', 'entity',
+          'ownerId', 'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action', 'entity',
           'entityId', 'summary', 'status', 'occurredAt', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'actorName', 'actorEmail', 'actorRole', 'action',
+          'ownerId', 'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action',
           'actionType', 'entity', 'entityId', 'targetLabel',
           'summary', 'details', 'status', 'occurredAt', 'createdAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
+        && data.actorUid == request.auth.uid
+        && data.actorEmail is string
+        && data.actorEmail == request.auth.token.email
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
-        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 200))
+        && data.actorEmail.size() <= 200
         && data.actorRole in ['dono_gestor', 'vendedora']
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
         && (!('actionType' in data) || (data.actionType in ['CRIADO', 'ATUALIZADO', 'EXCLUIDO', 'BAIXA', 'ESTORNO', 'LOGIN', 'BLOQUEIO', 'APROVACAO', 'EXPORTACAO']))
@@ -451,8 +454,7 @@ service cloud.firestore {
 
     function isValidSellerAccess(data) {
       return data.keys().hasAll([
-          'ownerId', 'name', 'email', 'role', 'status', 'passwordSalt',
-          'passwordHash', 'pinSalt', 'pinHash', 'pinEnabled', 'commissionPercent',
+          'ownerId', 'name', 'email', 'role', 'status', 'commissionPercent',
           'monthlyGoal', 'whatsapp', 'approvedByEmail', 'approvedAt', 'lastLoginAt',
           'notes', 'createdAt', 'updatedAt'
         ])
@@ -468,11 +470,11 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.role == 'vendedora'
         && data.status in ['pendente', 'aprovado', 'bloqueado']
-        && data.passwordSalt is string && data.passwordSalt.size() <= 64
-        && data.passwordHash is string && data.passwordHash.size() <= 128
-        && data.pinSalt is string && data.pinSalt.size() <= 64
-        && data.pinHash is string && data.pinHash.size() <= 128
-        && data.pinEnabled is bool
+        && (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64))
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && (!('pinSalt' in data) || (data.pinSalt is string && data.pinSalt.size() <= 64))
+        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 128))
+        && (!('pinEnabled' in data) || data.pinEnabled is bool)
         && (!('sellerProfileId' in data) || isValidOptionalId(data.sellerProfileId))
         && data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100
         && data.monthlyGoal is number && data.monthlyGoal >= 0 && data.monthlyGoal <= 100000000
@@ -653,7 +655,7 @@ service cloud.firestore {
     // Financial Accounts Collection
     match /accounts/{accountId} {
       allow get: if isValidId(accountId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(accountId)
         && isValidAccount(incoming())
@@ -675,7 +677,7 @@ service cloud.firestore {
     // Promissory Notes Collection
     match /promissoryNotes/{noteId} {
       allow get: if isValidId(noteId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(noteId)
         && isValidPromissoryNote(incoming())
@@ -705,7 +707,7 @@ service cloud.firestore {
     // Installments Collection (Atomically verified against parent PromissoryNote)
     match /installments/{installmentId} {
       allow get: if isValidId(installmentId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(installmentId)
         && isValidInstallment(incoming())
@@ -735,7 +737,7 @@ service cloud.firestore {
     // Financial Transactions Collection
     match /transactions/{transactionId} {
       allow get: if isValidId(transactionId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(transactionId)
         && isValidTransaction(incoming())
@@ -763,7 +765,7 @@ service cloud.firestore {
     // Boutique Products & Stock Collection
     match /products/{productId} {
       allow get: if isValidId(productId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(productId)
         && isValidProduct(incoming())
@@ -792,7 +794,7 @@ service cloud.firestore {
     // Boutique Clients Collection
     match /clients/{clientId} {
       allow get: if isValidId(clientId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(clientId)
         && isValidClient(incoming())
@@ -822,7 +824,7 @@ service cloud.firestore {
     // Client Registration Records (Ficha de Cadastro & Histórico)
     match /clientRecords/{recordId} {
       allow get: if isValidId(recordId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(recordId)
         && isValidClientRecord(incoming())
@@ -848,7 +850,7 @@ service cloud.firestore {
     // Boutique Fitting Room & Styling Appointments
     match /appointments/{appointmentId} {
       allow get: if isValidId(appointmentId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(appointmentId)
         && isValidAppointment(incoming())
@@ -877,7 +879,7 @@ service cloud.firestore {
     // WhatsApp Dispatch Logs
     match /whatsappLogs/{logId} {
       allow get: if isValidId(logId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(logId)
         && isValidWhatsappLog(incoming())
@@ -889,7 +891,7 @@ service cloud.firestore {
     // Boutique Sellers & Goals Collection
     match /sellers/{sellerId} {
       allow get: if isValidId(sellerId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(sellerId)
         && isValidSeller(incoming())
@@ -911,12 +913,9 @@ service cloud.firestore {
 
     // Immutable Security & Activity Audit Trail
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-      allow create: if isVerified()
-        && isValidId(logId)
-        && isValidAuditLog(incoming())
-        && incoming().createdAt == request.time;
+      allow get: if isVerified() && isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if false;
       allow update: if false;
       allow delete: if false;
     }
@@ -924,7 +923,7 @@ service cloud.firestore {
     // Boutique Quotes & Conditional Bags (Orçamentos & Malinha VIP)
     match /quotes/{quoteId} {
       allow get: if isValidId(quoteId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(quoteId)
         && isValidQuote(incoming())
@@ -954,7 +953,7 @@ service cloud.firestore {
     // Legal Terms & Consents (Crediário, Condicional VIP & LGPD)
     match /legalTerms/{termId} {
       allow get: if isValidId(termId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(termId)
         && isValidLegalTerm(incoming())
@@ -967,7 +966,7 @@ service cloud.firestore {
     // Lookbook & Mídia VIP Collection
     match /lookbooks/{lookId} {
       allow get: if isValidId(lookId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(lookId)
         && isValidLookbook(incoming())
@@ -989,7 +988,7 @@ service cloud.firestore {
     // Master-Managed Seller Login & Access Approvals (max 5 sellers enforced in service)
     match /sellerAccess/{accessId} {
       allow get: if isValidId(accessId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isMasterTokenEmail()
         && isValidId(accessId)
         && isValidSellerAccess(incoming())
@@ -1003,8 +1002,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'status', 'passwordSalt', 'passwordHash', 'pinSalt', 'pinHash',
-          'pinEnabled', 'commissionPercent', 'monthlyGoal', 'whatsapp',
+          'name', 'status', 'commissionPercent', 'monthlyGoal', 'whatsapp',
           'approvedByEmail', 'approvedAt', 'lastLoginAt', 'notes', 'updatedAt'
         ]);
       allow delete: if isMasterTokenEmail() && isValidId(accessId) && isOwner(existing().ownerId);
@@ -1013,7 +1011,7 @@ service cloud.firestore {
     // Boutique Consignments (Aba de Consignado)
     match /consignments/{consignmentId} {
       allow get: if isValidId(consignmentId) && isOwner(existing().ownerId);
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(consignmentId)
         && isValidConsignment(incoming())
@@ -1038,6 +1036,22 @@ service cloud.firestore {
           ])
         );
       allow delete: if isVerified() && isValidId(consignmentId) && isOwner(existing().ownerId);
+    }
+
+    // Time-clock data is readable by the owner only. All writes go through audited Functions.
+    match /attendanceDays/{dayId} {
+      allow get, list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /attendanceEvents/{eventId} {
+      allow get, list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /attendanceSettings/{sellerAccessId} {
+      allow get, list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
     }
   }
 }

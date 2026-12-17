@@ -27,6 +27,7 @@ import {
   AuthorizedSellerAccount,
   BoutiqueAppointment,
   BoutiqueClient,
+  BoutiqueConsignment,
   BoutiqueProduct,
   BoutiqueSeller,
   FinancialAccount,
@@ -53,7 +54,6 @@ import {
 import {
   BoutiqueCheckpointEntry,
   BoutiqueVaultPayload,
-  computeBoutiqueFingerprint,
   decryptEncryptedBoutiqueVault,
   exportEncryptedBoutiqueVault,
   listBoutiqueCheckpoints,
@@ -80,6 +80,7 @@ interface AdminGovernanceViewProps {
   accounts: FinancialAccount[];
   transactions: FinancialTransaction[];
   appointments: BoutiqueAppointment[];
+  consignments: BoutiqueConsignment[];
   sellers: BoutiqueSeller[];
   onUpdateProfile: (data: Partial<UserProfile>) => Promise<void>;
   onRecordAudit: (input: {
@@ -94,8 +95,6 @@ interface AdminGovernanceViewProps {
   onCreateSellerAccess: (input: {
     name: string;
     email: string;
-    password: string;
-    pin?: string;
     commissionPercent: number;
     monthlyGoal: number;
     whatsapp: string;
@@ -103,10 +102,6 @@ interface AdminGovernanceViewProps {
     notes: string;
   }) => Promise<void>;
   onUpdateSellerAccessStatus: (accessId: string, status: SellerAccessStatus) => Promise<void>;
-  onResetSellerAccessCredentials: (
-    accessId: string,
-    params: { newPassword?: string; newPin?: string }
-  ) => Promise<void>;
   onDeleteSellerAccess: (accessId: string) => Promise<void>;
   onQueryAuditLogsRange?: (startDateStr: string, endDateStr: string) => Promise<AuditLogEntry[]>;
   onNavigateTab?: (tab: ActiveTab) => void;
@@ -173,12 +168,12 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
   accounts,
   transactions,
   appointments,
+  consignments,
   sellers,
   onUpdateProfile,
   onRecordAudit,
   onCreateSellerAccess,
   onUpdateSellerAccessStatus,
-  onResetSellerAccessCredentials,
   onDeleteSellerAccess,
   onQueryAuditLogsRange,
   onNavigateTab,
@@ -194,8 +189,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
   // Master-only Seller Access creation state
   const [sellerName, setSellerName] = useState('');
   const [sellerEmail, setSellerEmail] = useState('');
-  const [sellerPassword, setSellerPassword] = useState('');
-  const [sellerPin, setSellerPin] = useState('');
   const [sellerCommission, setSellerCommission] = useState('5');
   const [sellerGoal, setSellerGoal] = useState('18000');
   const [sellerWhatsapp, setSellerWhatsapp] = useState('');
@@ -204,10 +197,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
   const [sellerBusy, setSellerBusy] = useState(false);
   const [sellerFeedback, setSellerFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Seller credential reset & delete confirm state
-  const [editingAccessId, setEditingAccessId] = useState<string | null>(null);
-  const [resetPassDraft, setResetPassDraft] = useState('');
-  const [resetPinDraft, setResetPinDraft] = useState('');
+  // Seller access delete confirmation state
   const [confirmDeleteAccessId, setConfirmDeleteAccessId] = useState<string | null>(null);
 
   // Global Audit Filter & Date Range State
@@ -331,8 +321,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
       await onCreateSellerAccess({
         name: sellerName,
         email: sellerEmail,
-        password: sellerPassword,
-        pin: sellerPin,
         commissionPercent: Number(sellerCommission.replace(',', '.')) || 5,
         monthlyGoal: Number(sellerGoal.replace(',', '.')) || 18000,
         whatsapp: sellerWhatsapp,
@@ -341,41 +329,16 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
       });
       setSellerFeedback({
         type: 'ok',
-        text: `Vendedora "${sellerName}" cadastrada (${sellerInitialStatus === 'aprovado' ? 'acesso já liberado' : 'pendente de liberação'}).`,
+        text: `Cadastro de "${sellerName}" salvo (${sellerInitialStatus}). O login de funcionárias continua bloqueado até a implantação do espaço de trabalho seguro.`,
       });
       setSellerName('');
       setSellerEmail('');
-      setSellerPassword('');
-      setSellerPin('');
       setSellerWhatsapp('');
       setSellerNotes('');
     } catch (err) {
       setSellerFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Erro ao cadastrar acesso da vendedora.',
-      });
-    } finally {
-      setSellerBusy(false);
-    }
-  };
-
-  const handleResetCredentialsSubmit = async (accessId: string) => {
-    if (!isMasterAccount) return;
-    setSellerBusy(true);
-    setSellerFeedback(null);
-    try {
-      await onResetSellerAccessCredentials(accessId, {
-        newPassword: resetPassDraft.trim() || undefined,
-        newPin: resetPinDraft !== '' ? resetPinDraft : undefined,
-      });
-      setEditingAccessId(null);
-      setResetPassDraft('');
-      setResetPinDraft('');
-      setSellerFeedback({ type: 'ok', text: 'Credenciais da vendedora atualizadas com segurança.' });
-    } catch (err) {
-      setSellerFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Falha ao redefinir credenciais.',
       });
     } finally {
       setSellerBusy(false);
@@ -486,6 +449,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
         accounts: accounts.length,
         transactions: transactions.length,
         appointments: appointments.length,
+        consignments: consignments.length,
         sellers: sellers.length,
       },
       data: {
@@ -496,6 +460,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
         accounts,
         transactions,
         appointments,
+        consignments,
         sellers,
       },
     };
@@ -600,6 +565,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
       accounts: accounts.length,
       transactions: transactions.length,
       appointments: appointments.length,
+      consignments: consignments.length,
       sellers: sellers.length,
     },
     data: {
@@ -610,6 +576,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
       accounts,
       transactions,
       appointments,
+      consignments,
       sellers,
     },
   });
@@ -681,19 +648,30 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
   };
 
   const handleCreateCheckpoint = async () => {
-    const counts = buildVaultPayload().counts;
-    const fp = await computeBoutiqueFingerprint(counts);
-    const updated = await recordBoutiqueCheckpoint(checkpointScopeId, counts);
-    setCheckpoints(updated);
-    setEncryptedMsg(`Checkpoint local registrado (${fp.slice(0, 12)}...).`);
-    await onRecordAudit({
-      action: 'CHECKPOINT_BACKUP_CRIADO',
-      actionType: 'EXPORTACAO',
-      entity: 'backup',
-      targetLabel: `#${fp.slice(0, 10)}`,
-      summary: `Checkpoint local SHA-256 registrado com ${clients.length} clientes e ${notes.length} promissórias.`,
-      status: 'sucesso',
-    });
+    let checkpointSaved = false;
+    try {
+      const counts = buildVaultPayload().counts;
+      const updated = await recordBoutiqueCheckpoint(checkpointScopeId, counts);
+      const fingerprint = updated[0].fingerprint;
+      checkpointSaved = true;
+      setCheckpoints(updated);
+      await onRecordAudit({
+        action: 'HASH_CONTAGENS_LOCAL_CRIADO',
+        actionType: 'EXPORTACAO',
+        entity: 'backup',
+        targetLabel: `#${fingerprint.slice(0, 10)}`,
+        summary: `Hash local das contagens registrado com ${clients.length} clientes e ${notes.length} promissórias; não valida os registros nem contém dados para restauração.`,
+        status: 'sucesso',
+      });
+      setEncryptedMsg(`Hash local das contagens registrado (${fingerprint.slice(0, 12)}...).`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Erro inesperado.';
+      setEncryptedMsg(
+        checkpointSaved
+          ? `Hash salvo localmente, mas não foi possível registrar a ação na auditoria: ${message}`
+          : `Não foi possível salvar o hash das contagens: ${message}`
+      );
+    }
   };
 
   const handleSavePin = async (e: React.FormEvent) => {
@@ -800,7 +778,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
               Índice de Segurança da Boutique: {diagnostic.healthScorePct}%
             </h3>
             <p className="text-xs text-zinc-400 font-mono truncate">
-              SHA-256 Base Ativa: {diagnostic.fingerprintSha256.slice(0, 28)}...
+              SHA-256 das contagens atuais: {diagnostic.fingerprintSha256.slice(0, 28)}...
             </p>
           </div>
 
@@ -819,7 +797,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-zinc-200 bg-[#18181B] border border-zinc-700 hover:border-amber-400 rounded-lg"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              Gerar Checkpoint Agora
+              Registrar Hash de Contagens
             </button>
           </div>
         </div>
@@ -855,11 +833,11 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
             </span>
           </div>
           <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3">
-            <span className="text-zinc-500 block">Idade Último Checkpoint</span>
+            <span className="text-zinc-500 block">Idade do Último Hash de Contagens</span>
             <span className="font-mono font-bold text-amber-400 text-base">
-              {diagnostic.metrics.backupAgeDays === null
+              {diagnostic.metrics.checkpointAgeDays === null
                 ? 'Sem registro'
-                : `${diagnostic.metrics.backupAgeDays} dia(s)`}
+                : `${diagnostic.metrics.checkpointAgeDays} dia(s)`}
             </span>
           </div>
           <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3">
@@ -933,7 +911,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
               Cadastro &amp; Liberação de Acessos de Vendedoras ({sellerSlotsUsed} / {MAX_BOUTIQUE_SELLERS})
             </h3>
             <p className="text-xs text-zinc-400">
-              Nenhuma vendedora consegue entrar no sistema antes de ser cadastrada e aprovada pela Conta Mestre.
+              Este cadastro registra a autorização, mas não libera login: o espaço compartilhado de funcionárias ainda não foi implantado.
             </p>
           </div>
           <span
@@ -953,8 +931,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
           <div className="p-4 rounded-xl bg-red-950/35 border border-red-700/50 text-xs text-red-200 flex items-center gap-2.5">
             <Lock className="w-4 h-4 text-red-400 shrink-0" />
             <span>
-              Apenas a Conta Mestre (<strong>{MASTER_ACCOUNT_EMAIL}</strong>) possui permissão para cadastrar,
-              aprovar, bloquear ou redefinir senhas/PINs de vendedoras.
+              Apenas o proprietário (<strong>{MASTER_ACCOUNT_EMAIL}</strong>) pode cadastrar, aprovar, bloquear ou remover contas de funcionárias.
             </span>
           </div>
         ) : (
@@ -994,30 +971,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
                   onChange={(e) => setSellerEmail(e.target.value)}
                   placeholder="vendedora@toquefinal.com"
                   className="w-full px-3 py-2 bg-[#111114] border border-zinc-700 rounded-lg text-white disabled:opacity-50"
-                />
-              </div>
-              <div>
-                <label className="text-zinc-400 block mb-1">Senha Inicial (mín. 6) *</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  disabled={reachedAccessCap}
-                  value={sellerPassword}
-                  onChange={(e) => setSellerPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3 py-2 bg-[#111114] border border-zinc-700 rounded-lg text-white disabled:opacity-50"
-                />
-              </div>
-              <div>
-                <label className="text-zinc-400 block mb-1">PIN Opcional (4–16 chars)</label>
-                <input
-                  type="password"
-                  disabled={reachedAccessCap}
-                  value={sellerPin}
-                  onChange={(e) => setSellerPin(normalizePinInput(e.target.value))}
-                  placeholder="Opcional"
-                  className="w-full px-3 py-2 bg-[#111114] border border-zinc-700 rounded-lg text-white font-mono disabled:opacity-50"
                 />
               </div>
               <div>
@@ -1129,12 +1082,8 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
                       <div className="text-zinc-400">{formatCurrencyBRL(acc.monthlyGoal)}</div>
                     </td>
                     <td className="py-3 px-4 text-[11px] text-zinc-300">
-                      <div>PIN: {acc.pinEnabled ? 'Exigido' : 'Opcional'}</div>
-                      <div className="text-zinc-500">
-                        {acc.lastLoginAt
-                          ? `Último login: ${acc.lastLoginAt.slice(0, 16).replace('T', ' ')}`
-                          : 'Nunca acessou'}
-                      </div>
+                      <div>Identidade Google verificada</div>
+                      <div className="text-amber-300">Acesso ao app ainda indisponível</div>
                     </td>
                     <td className="py-3 px-4 text-center">
                       <span
@@ -1172,18 +1121,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
                               Bloquear
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingAccessId(editingAccessId === acc.id ? null : acc.id);
-                              setResetPassDraft('');
-                              setResetPinDraft('');
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#18181B] border border-zinc-700 hover:border-amber-400 text-amber-300 rounded"
-                          >
-                            <KeyRound className="w-3 h-3" />
-                            Senha/PIN
-                          </button>
                           {confirmDeleteAccessId === acc.id ? (
                             <button
                               type="button"
@@ -1209,46 +1146,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
                       </td>
                     )}
                   </tr>
-                  {isMasterAccount && editingAccessId === acc.id && (
-                    <tr className="bg-[#18181B]">
-                      <td colSpan={5} className="p-3">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-semibold text-amber-300">
-                            Redefinir credenciais de {acc.name}:
-                          </span>
-                          <input
-                            type="password"
-                            value={resetPassDraft}
-                            onChange={(e) => setResetPassDraft(e.target.value)}
-                            placeholder="Nova senha (opcional, mín. 6)"
-                            className="px-3 py-1.5 bg-[#111114] border border-zinc-700 rounded-lg text-white"
-                          />
-                          <input
-                            type="password"
-                            value={resetPinDraft}
-                            onChange={(e) => setResetPinDraft(normalizePinInput(e.target.value))}
-                            placeholder="Novo PIN 4–16 chars (vazio desativa)"
-                            className="px-3 py-1.5 bg-[#111114] border border-zinc-700 rounded-lg text-white font-mono"
-                          />
-                          <button
-                            type="button"
-                            disabled={sellerBusy}
-                            onClick={() => void handleResetCredentialsSubmit(acc.id)}
-                            className="px-3 py-1.5 font-semibold bg-amber-400 hover:bg-amber-300 text-black rounded-lg"
-                          >
-                            Aplicar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingAccessId(null)}
-                            className="px-3 py-1.5 text-zinc-400 hover:text-white"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
                 </React.Fragment>
               ))}
               {sellerAccessAccounts.length === 0 && (
@@ -1274,10 +1171,10 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
                 <span>Cofre de Backup &amp; Contingência</span>
               </div>
               <h3 className="font-display text-base font-bold text-white mt-1">
-                Snapshot Criptograficamente Assinado (JSON SHA-256 + Excel)
+                Exportações verificáveis e cofre criptografado
               </h3>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Baixe cópia integral de promissórias, parcelas, clientes, catálogo com barras, contas e vendedoras.
+                Exporte os dados e proteja os arquivos fora deste dispositivo. SHA-256 verifica integridade, mas não é assinatura digital; fingerprints locais não guardam dados restauráveis.
               </p>
             </div>
             <button
@@ -1340,6 +1237,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
                   accounts,
                   transactions,
                   appointments,
+                  consignments,
                 })
               }
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-zinc-100 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg"
@@ -1415,7 +1313,7 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
             {checkpoints.length > 0 && (
               <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3 space-y-1.5">
                 <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-                  Checkpoints Locais de Contingência ({checkpoints.length})
+                  Hashes Locais de Contagens — não são backups ({checkpoints.length})
                 </p>
                 <div className="space-y-1 max-h-28 overflow-y-auto">
                   {checkpoints.slice(0, 4).map((cp) => (

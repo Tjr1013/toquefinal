@@ -4,6 +4,7 @@ import {
   Boxes,
   FileSpreadsheet,
   Layers,
+  LoaderCircle,
   Minus,
   Plus,
   Ruler,
@@ -35,19 +36,19 @@ import {
   formatCurrencyBRL,
   formatPercent,
 } from '../lib/financeEngine';
+import { getUserFacingErrorMessage } from '../lib/userErrors';
 import { ListPaginationBar } from './ListPaginationBar';
 
 interface StockControlViewProps {
   products: BoutiqueProduct[];
   inventoryMetrics: BoutiqueInventoryMetrics;
   stockRows: StockControlRow[];
+  canViewCostData: boolean;
+  canManageProducts: boolean;
   notes?: PromissoryNote[];
   transactions?: FinancialTransaction[];
   appointments?: BoutiqueAppointment[];
-  onUpdateProduct: (
-    productId: string,
-    input: Omit<BoutiqueProduct, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
-  ) => Promise<void>;
+  onAdjustStock: (product: BoutiqueProduct, delta: number, reason: string) => Promise<void>;
   onOpenBarcodeLookup: () => void;
   onOpenImportProducts: () => void;
 }
@@ -64,10 +65,12 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
   products,
   inventoryMetrics,
   stockRows,
+  canViewCostData,
+  canManageProducts,
   notes = [],
   transactions = [],
   appointments = [],
-  onUpdateProduct,
+  onAdjustStock,
   onOpenBarcodeLookup,
   onOpenImportProducts,
 }) => {
@@ -77,6 +80,9 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
   const [brandFilter, setBrandFilter] = useState('Todas');
   const [activeSubView, setActiveSubView] = useState<'estoque' | 'grade_abc'>('estoque');
   const [page, setPage] = useState(1);
+  const [adjustmentReason, setAdjustmentReason] = useState('');
+  const [adjustingProductId, setAdjustingProductId] = useState<string | null>(null);
+  const [stockAdjustError, setStockAdjustError] = useState<string | null>(null);
 
   const retailKpis = useMemo(
     () =>
@@ -137,23 +143,21 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
   );
 
   const handleAdjustStock = async (p: BoutiqueProduct, delta: number) => {
-    const nextQty = Math.max(0, p.stockQty + delta);
-    await onUpdateProduct(p.id, {
-      sku: p.sku,
-      barcode: p.barcode || '',
-      name: p.name,
-      brand: p.brand || p.supplier || 'Toque Final',
-      collection: p.collection || 'Essencial',
-      season: p.season || 'Outono / Inverno',
-      category: p.category,
-      size: p.size,
-      color: p.color,
-      supplier: p.supplier,
-      costPrice: p.costPrice,
-      salePrice: p.salePrice,
-      stockQty: nextQty,
-      minStockQty: p.minStockQty,
-    });
+    const reason = adjustmentReason.trim();
+    if (reason.length < 3) {
+      setStockAdjustError('Informe o motivo do ajuste antes de alterar o estoque.');
+      return;
+    }
+
+    setAdjustingProductId(p.id);
+    setStockAdjustError(null);
+    try {
+      await onAdjustStock(p, delta, reason);
+    } catch (error) {
+      setStockAdjustError(getUserFacingErrorMessage(error, 'Não foi possível ajustar o estoque. Tente novamente.'));
+    } finally {
+      setAdjustingProductId(null);
+    }
   };
 
   return (
@@ -180,19 +184,21 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
             <ScanBarcode className="w-3.5 h-3.5" />
             Bipar Código de Barras
           </button>
-          <button
-            type="button"
-            onClick={onOpenImportProducts}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Importar Planilha
-          </button>
+          {canManageProducts && (
+            <button
+              type="button"
+              onClick={onOpenImportProducts}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Importar Planilha
+            </button>
+          )}
         </div>
       </div>
 
       {/* KPIs */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <section className={`grid grid-cols-1 sm:grid-cols-2 ${canViewCostData ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}>
         <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>Saúde da Grade &amp; Arara</span>
@@ -232,7 +238,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
           </p>
         </div>
 
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+        {canViewCostData && <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <span className="text-xs text-zinc-400">Capital em Custo (CMV)</span>
           <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
             {formatCurrencyBRL(inventoryMetrics.inventoryCostValue)}
@@ -240,7 +246,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
           <p className="text-xs text-emerald-400 mt-1">
             Varejo potencial: {formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}
           </p>
-        </div>
+        </div>}
       </section>
 
       {/* Brand Performance Strip (Colcci, Reserva, Toque Final) */}
@@ -257,7 +263,8 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                   {formatCurrencyBRL(b.retailValue)}
                 </p>
                 <p className="text-[11px] text-zinc-400">
-                  {b.units} peças em {b.skus} SKU(s) · Mkp médio {formatPercent(b.avgMarkupPct)}
+                  {b.units} peças em {b.skus} SKU(s)
+                  {canViewCostData && ` · Mkp médio ${formatPercent(b.avgMarkupPct)}`}
                 </p>
               </div>
               {b.lowStockCount > 0 ? (
@@ -424,10 +431,12 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
           <section className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
             <div className="mb-4">
               <h3 className="font-display text-base font-semibold text-white">
-                Valor de Estoque por Categoria (Custo vs Venda)
+                {canViewCostData ? 'Valor de Estoque por Categoria (Custo vs Venda)' : 'Valor de Estoque por Categoria'}
               </h3>
               <p className="text-xs text-zinc-400">
-                Concentração de capital e retorno potencial em cada linha da boutique
+                {canViewCostData
+                  ? 'Concentração de capital e retorno potencial em cada linha da boutique'
+                  : 'Valor potencial de venda do estoque por categoria'}
               </p>
             </div>
             <div className="h-64 w-full">
@@ -439,7 +448,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                     <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `R$${(v / 1000).toFixed(1)}k`} />
                     <Tooltip formatter={(v: unknown) => formatCurrencyBRL(Number(v ?? 0))} contentStyle={TOOLTIP_STYLE} />
                     <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar dataKey="costValue" name="Custo Investido" fill="#71717A" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                    {canViewCostData && <Bar dataKey="costValue" name="Custo Investido" fill="#71717A" radius={[4, 4, 0, 0]} maxBarSize={32} />}
                     <Bar dataKey="retailValue" name="Valor de Venda" fill="#D4AF37" radius={[4, 4, 0, 0]} maxBarSize={32} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -512,20 +521,39 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                 </select>
               </div>
 
-              <div className="relative w-64">
-                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="Buscar peça, marca, SKU ou EAN-13..."
-                  className="w-full pl-9 pr-3 py-2 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-white"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-[11px] text-zinc-400">
+                  Motivo obrigatório do ajuste
+                  <input
+                    type="text"
+                    value={adjustmentReason}
+                    onChange={(event) => setAdjustmentReason(event.target.value)}
+                    maxLength={120}
+                    placeholder="Ex.: contagem física, avaria..."
+                    className="mt-1 block w-56 rounded-lg border border-zinc-800 bg-[#18181B] px-3 py-2 text-xs text-white"
+                  />
+                </label>
+                <div className="relative w-64 self-end">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Buscar peça, marca, SKU ou EAN-13..."
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-white"
+                  />
+                </div>
               </div>
             </div>
+
+            {stockAdjustError && (
+              <div role="alert" className="mx-4 mt-3 rounded-lg border border-red-800 bg-red-950/30 px-3 py-2 text-xs text-red-200">
+                {stockAdjustError}
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
@@ -536,7 +564,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                     <th className="py-3 px-4 text-center">Atual / Mín</th>
                     <th className="py-3 px-4">Cobertura</th>
                     <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Reposição</th>
+                    {canViewCostData && <th className="py-3 px-4 text-right">Reposição</th>}
                     <th className="py-3 px-4 text-right">Ajuste Rápido</th>
                   </tr>
                 </thead>
@@ -593,32 +621,36 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                           <span className="text-emerald-400">Saudável</span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-zinc-200">
-                        {row.replenishmentCost > 0 ? formatCurrencyBRL(row.replenishmentCost) : '—'}
-                      </td>
+                      {canViewCostData && (
+                        <td className="py-3 px-4 text-right font-mono text-zinc-200">
+                          {row.replenishmentCost > 0 ? formatCurrencyBRL(row.replenishmentCost) : '—'}
+                        </td>
+                      )}
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={row.product.stockQty <= 0}
+                            disabled={row.product.stockQty <= 0 || !adjustmentReason.trim() || Boolean(adjustingProductId)}
                             onClick={() => void handleAdjustStock(row.product, -1)}
-                            className="p-1.5 bg-[#18181B] border border-zinc-800 hover:border-red-500 disabled:opacity-40 rounded-lg text-zinc-300"
-                            title="Baixar 1 unidade"
+                            className="p-1.5 bg-[#18181B] border border-zinc-800 hover:border-red-500 disabled:cursor-not-allowed disabled:opacity-40 rounded-lg text-zinc-300"
+                            title="Baixar 1 unidade (informe o motivo)"
                           >
-                            <Minus className="w-3 h-3" />
+                            {adjustingProductId === row.product.id ? <LoaderCircle className="w-3 h-3 animate-spin" /> : <Minus className="w-3 h-3" />}
                           </button>
                           <button
                             type="button"
+                            disabled={!adjustmentReason.trim() || Boolean(adjustingProductId)}
                             onClick={() => void handleAdjustStock(row.product, 1)}
-                            className="p-1.5 bg-[#18181B] border border-zinc-800 hover:border-emerald-500 rounded-lg text-emerald-400"
-                            title="Adicionar 1 unidade"
+                            className="p-1.5 bg-[#18181B] border border-zinc-800 hover:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 rounded-lg text-emerald-400"
+                            title="Adicionar 1 unidade (informe o motivo)"
                           >
                             <Plus className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
+                            disabled={!adjustmentReason.trim() || Boolean(adjustingProductId)}
                             onClick={() => void handleAdjustStock(row.product, 5)}
-                            className="px-2 py-1 text-[11px] font-mono font-semibold bg-[#18181B] border border-zinc-800 hover:border-amber-400 rounded-lg text-amber-400"
+                            className="px-2 py-1 text-[11px] font-mono font-semibold bg-[#18181B] border border-zinc-800 hover:border-amber-400 disabled:cursor-not-allowed disabled:opacity-40 rounded-lg text-amber-400"
                           >
                             +5
                           </button>
@@ -628,7 +660,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                   ))}
                   {pagedRows.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-zinc-500">
+                      <td colSpan={canViewCostData ? 7 : 6} className="py-10 text-center text-zinc-500">
                         Nenhuma peça encontrada com esses filtros.
                       </td>
                     </tr>

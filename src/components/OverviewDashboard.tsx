@@ -94,6 +94,7 @@ interface OverviewDashboardProps {
   delinquencyRisk: DelinquencyRiskSummary;
   clientScores?: Map<string, ClientScoreSummary>;
   activeRole: UserRoleMode;
+  canViewCostData: boolean;
   sellerFilter: string;
   storeMonthlyHours?: number;
   appointmentsCount?: number;
@@ -135,6 +136,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   delinquencyRisk,
   clientScores,
   activeRole,
+  canViewCostData,
   sellerFilter,
   storeMonthlyHours = 176,
   appointmentsCount = 0,
@@ -685,22 +687,26 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
         <div className="bg-[#111114] border border-amber-500/40 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Saldo Contas &amp; Estoque</span>
+            <span>{canViewCostData ? 'Saldo Contas & Estoque' : 'Atendimentos da Carteira'}</span>
             <span className="font-mono tabular-nums text-amber-400 font-medium">
-              {inventoryMetrics.totalPiecesInStock} peças
+              {canViewCostData ? `${inventoryMetrics.totalPiecesInStock} peças` : `${appointmentsCount} atend.`}
             </span>
           </div>
           <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
-            {formatCurrencyBRL(metrics.consolidatedBalance)}
+            {canViewCostData ? formatCurrencyBRL(metrics.consolidatedBalance) : completedAppointmentsCount}
           </p>
-          <p className="text-xs text-zinc-500 mt-2">
-            Estoque (venda): <span className="font-mono tabular-nums text-amber-400 font-medium">{formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}</span> · Mkp {formatPercent(inventoryMetrics.averageMarkupPct)}
-          </p>
+          {canViewCostData ? (
+            <p className="text-xs text-zinc-500 mt-2">
+              Estoque (venda): <span className="font-mono tabular-nums text-amber-400 font-medium">{formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}</span> · Mkp {formatPercent(inventoryMetrics.averageMarkupPct)}
+            </p>
+          ) : (
+            <p className="text-xs text-zinc-500 mt-2">Atendimentos concluídos</p>
+          )}
         </div>
       </section>
 
       {/* Secondary Financial Ratios Bar */}
-      <section className="bg-[#111114] border border-zinc-800 rounded-xl px-5 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+      {canViewCostData && <section className="bg-[#111114] border border-zinc-800 rounded-xl px-5 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         <div>
           <p className="text-xs text-zinc-500">Previsão 30 dias</p>
           <p className="font-mono tabular-nums text-sm font-semibold text-white mt-0.5">
@@ -737,7 +743,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             {formatCurrencyBRL(metrics.breakEvenPoint)}
           </p>
         </div>
-      </section>
+      </section>}
 
       {/* Meta Mensal & Diária de Faturamento + Fluxo 3 Meses */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -864,7 +870,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         realizedRevenue={currentMonthRevenue}
       />
 
-      {products.length > 0 && (
+      {canViewCostData && products.length > 0 && (
         <CollectionUnitsControlPanel
           products={products}
           notes={notes}
@@ -1319,7 +1325,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       </section>
 
       {/* Dicas de Eficiência & Renegociação */}
-      {efficiencyTips.length > 0 && (
+      {canViewCostData && efficiencyTips.length > 0 && (
         <section className="bg-[#111114] border border-zinc-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">

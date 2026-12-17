@@ -192,6 +192,7 @@ export function buildLocalAuditEntry(
   return {
     id: makeLocalId('aud'),
     ownerId,
+    actorUid: ownerId,
     actorName: input.actorName,
     actorEmail: input.actorEmail,
     actorRole: input.actorRole,

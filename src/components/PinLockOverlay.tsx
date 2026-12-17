@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Delete, KeyRound, Lock, ShieldCheck, Unlock } from 'lucide-react';
 import { hashPinCode, normalizePinInput } from '../lib/rbac';
-import { verifyMasterPinOnly } from '../lib/authRegistry';
 
 interface PinLockOverlayProps {
   open: boolean;
@@ -36,8 +35,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
     try {
       const hashed = await hashPinCode(clean);
       const isProfileMatch = Boolean(pinCodeHash) && hashed === pinCodeHash;
-      const isMasterPin = await verifyMasterPinOnly(clean);
-      if (isProfileMatch || isMasterPin) {
+      if (isProfileMatch) {
         setPinValue('');
         setError(null);
         onUnlock();
@@ -71,7 +69,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             Bloqueio de Balcão — {businessName}
           </h2>
           <p className="text-xs text-zinc-400">
-            Digite seu PIN alfanumérico (4 a 16 caracteres) ou o PIN da Conta Mestre para liberar o acesso.
+            Digite o PIN configurado neste perfil para ocultar novamente as telas abertas.
           </p>
         </div>
 

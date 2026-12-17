@@ -59,6 +59,7 @@ interface ClientsViewProps {
   sellersList?: string[];
   clientSummaries: ClientSummary[];
   clientScores?: Map<string, ClientScoreSummary>;
+  canDeleteCriticalRecords?: boolean;
   onCreateClient: (input: Omit<BoutiqueClient, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateClient: (
     clientId: string,
@@ -147,6 +148,7 @@ export function ClientsView({
   sellersList,
   clientSummaries,
   clientScores,
+  canDeleteCriticalRecords = false,
   onCreateClient,
   onUpdateClient,
   onSaveClientMeasurements,
@@ -1004,7 +1006,7 @@ export function ClientsView({
                             >
                               <Pencil className="w-4 h-4" />
                             </button>
-                            {confirmDeleteClientId === client.id ? (
+                            {canDeleteCriticalRecords && (confirmDeleteClientId === client.id ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1024,7 +1026,7 @@ export function ClientsView({
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
-                            )}
+                            ))}
                           </div>
                         </td>
                       </tr>
@@ -1190,14 +1192,16 @@ export function ClientsView({
                       </div>
                       <p className="text-xs text-zinc-500 mt-0.5">Consultora: {rec.sellerName}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteRecord(rec.id)}
-                      className="p-1 text-zinc-500 hover:text-red-400 rounded"
-                      title="Excluir registro"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {canDeleteCriticalRecords && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteRecord(rec.id)}
+                        className="p-1 text-zinc-500 hover:text-red-400 rounded"
+                        title="Excluir registro"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                   <p className="text-sm text-zinc-200 leading-relaxed">{rec.summary}</p>
                   {(rec.piecesOfInterest || rec.measurementsNote || rec.nextFollowUpDate) && (

@@ -1,7 +1,8 @@
-import * as XLSX from 'xlsx';
+import * as XLSX from '@e965/xlsx';
 import {
   BoutiqueAppointment,
   BoutiqueClient,
+  BoutiqueConsignment,
   BoutiqueProduct,
   CostType,
   ExcelColumnMapping,
@@ -611,6 +612,7 @@ export function exportFullBoutiqueWorkbook(params: {
   accounts: FinancialAccount[];
   transactions: FinancialTransaction[];
   appointments: BoutiqueAppointment[];
+  consignments: BoutiqueConsignment[];
 }): void {
   const wb = XLSX.utils.book_new();
 
@@ -721,6 +723,28 @@ export function exportFullBoutiqueWorkbook(params: {
       }))
     ),
     'Atendimentos & Agenda'
+  );
+
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      params.consignments.map((consignment) => ({
+        Código: consignment.consignmentCode,
+        Cliente: consignment.clientName,
+        Vendedora: consignment.sellerName,
+        Peças: consignment.itemsSummary,
+        'Quantidade Total': consignment.totalItemsCount,
+        'Quantidade Devolvida': consignment.returnedItemsCount,
+        'Quantidade Convertida': consignment.convertedItemsCount,
+        'Valor Total (R$)': consignment.totalValue,
+        'Valor Convertido (R$)': consignment.convertedValue,
+        Retirada: formatDateBR(consignment.withdrawnDate),
+        'Prazo de Retorno': formatDateBR(consignment.returnDueDate),
+        Status: consignment.status.toUpperCase(),
+        Observações: consignment.notes,
+      }))
+    ),
+    'Consignados'
   );
 
   XLSX.writeFile(wb, `Gestao_Toque_Final_Completo_${todayISO()}.xlsx`);

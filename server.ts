@@ -4,12 +4,49 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import firebaseConfig from './firebase-applet-config.json';
+import {
+  extractBearerToken,
+  getFirebaseAuthErrorCode,
+  isVerifiedOwnerClaims,
+  parseFirebaseServiceAccountJson,
+} from './serverAuth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_MODEL = 'gemini-4-hydrogen';
+const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+if (
+  process.env.NODE_ENV === 'production' &&
+  !serviceAccountJson &&
+  !process.env.GOOGLE_APPLICATION_CREDENTIALS
+) {
+  throw new Error('Configure Firebase Admin credentials in FIREBASE_SERVICE_ACCOUNT_JSON or GOOGLE_APPLICATION_CREDENTIALS.');
+}
+const firebaseAdminCredential = serviceAccountJson
+  ? cert(parseFirebaseServiceAccountJson(serviceAccountJson))
+  : applicationDefault();
+const firebaseAdminApp = getApps().find((app) => app.name === 'toquefinal-server') ??
+  initializeApp(
+    {
+      projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+      credential: firebaseAdminCredential,
+    },
+    'toquefinal-server'
+  );
+const firebaseAuth = getAuth(firebaseAdminApp);
+const INVALID_FIREBASE_TOKEN_CODES = new Set([
+  'auth/argument-error',
+  'auth/id-token-expired',
+  'auth/id-token-revoked',
+  'auth/invalid-id-token',
+  'auth/user-disabled',
+  'auth/user-not-found',
+]);
 
 function getGeminiApiKey(): string {
   const key = (process.env.GEMINI_API_KEY || '').trim();
@@ -62,19 +99,28 @@ async function runGeminiJsonInteraction<T>(params: {
   schema: Record<string, unknown>;
 }): Promise<T> {
   const serialized = JSON.stringify(params.userPayload).slice(0, 64_000);
-  const interaction = await Promise.race([
-    params.ai.interactions.create({
-      model: GEMINI_MODEL,
-      system_instruction: params.systemInstruction,
-      input: serialized,
-      store: false,
-      response_mime_type: 'application/json',
-      response_format: params.schema as never,
-    }),
-    new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('Tempo limite excedido na resposta da IA (45s).')), 45_000);
-    }),
-  ]);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let interaction: Awaited<ReturnType<typeof params.ai.interactions.create>>;
+  try {
+    interaction = await Promise.race([
+      params.ai.interactions.create({
+        model: GEMINI_MODEL,
+        system_instruction: params.systemInstruction,
+        input: serialized,
+        store: false,
+        response_mime_type: 'application/json',
+        response_format: params.schema as never,
+      }),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Tempo limite excedido na resposta da IA (45s).')),
+          45_000
+        );
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
 
   const text = stripJsonFences(extractInteractionText(interaction));
   if (!text) {
@@ -92,8 +138,34 @@ export async function createServerApp() {
     res.json({
       status: 'ok',
       aiConfigured: Boolean(getGeminiApiKey()),
+      firebaseAdminConfigured: Boolean(serviceAccountJson || process.env.GOOGLE_APPLICATION_CREDENTIALS),
       model: GEMINI_MODEL,
     });
+  });
+
+  app.use('/api/ai', async (req: Request, res: Response, next: NextFunction) => {
+    const token = extractBearerToken(req.header('authorization'));
+    if (!token) {
+      res.status(401).json({ error: 'Entre com uma conta Google autorizada para usar a IA.' });
+      return;
+    }
+
+    try {
+      const claims = await firebaseAuth.verifyIdToken(token, true);
+      if (!isVerifiedOwnerClaims(claims)) {
+        res.status(403).json({ error: 'A consultoria IA está disponível somente para a proprietária.' });
+        return;
+      }
+      next();
+    } catch (error) {
+      const code = getFirebaseAuthErrorCode(error);
+      if (INVALID_FIREBASE_TOKEN_CODES.has(code)) {
+        res.status(401).json({ error: 'A sessão Firebase expirou ou foi revogada. Entre novamente.' });
+        return;
+      }
+      console.error('Firebase token verification failed for an AI API request.', code || 'unknown');
+      res.status(503).json({ error: 'Não foi possível verificar a sessão. Tente novamente mais tarde.' });
+    }
   });
 
   app.post('/api/ai/boutique-copilot', async (req: Request, res: Response) => {

@@ -4,6 +4,7 @@ import {
   AuthorizedSellerAccount,
   BoutiqueAppointment,
   BoutiqueClient,
+  BoutiqueConsignment,
   BoutiqueProduct,
   BoutiqueSeller,
   FinancialAccount,
@@ -49,7 +50,7 @@ export interface BoutiqueSecurityDiagnostic {
     maxSellers: number;
     blockedLoginsCount: number;
     unconfirmedAppointmentsCount: number;
-    backupAgeDays: number | null;
+    checkpointAgeDays: number | null;
     pinEnabled: boolean;
   };
 }
@@ -84,6 +85,7 @@ export async function runBoutiqueSecurityDiagnostic(params: {
   accounts: FinancialAccount[];
   transactions: FinancialTransaction[];
   appointments: BoutiqueAppointment[];
+  consignments: BoutiqueConsignment[];
   sellers: BoutiqueSeller[];
   sellerAccessAccounts: AuthorizedSellerAccount[];
   auditLogs: AuditLogEntry[];
@@ -96,6 +98,7 @@ export async function runBoutiqueSecurityDiagnostic(params: {
     accounts: params.accounts.length,
     transactions: params.transactions.length,
     appointments: params.appointments.length,
+    consignments: params.consignments.length,
     sellers: params.sellers.length,
   };
 
@@ -103,7 +106,7 @@ export async function runBoutiqueSecurityDiagnostic(params: {
   const checkpoints = listBoutiqueCheckpoints(params.checkpointScopeId);
   const latestCheckpoint = checkpoints[0] || null;
   const nowMs = Date.now();
-  const backupAgeDays = latestCheckpoint
+  const checkpointAgeDays = latestCheckpoint
     ? Math.floor(Math.max(0, nowMs - Date.parse(latestCheckpoint.createdAt)) / 86_400_000)
     : null;
 
@@ -155,21 +158,21 @@ export async function runBoutiqueSecurityDiagnostic(params: {
     });
   }
 
-  if (backupAgeDays === null || backupAgeDays > 7) {
-    const isCritical = backupAgeDays === null || backupAgeDays > 14;
+  if (checkpointAgeDays === null || checkpointAgeDays > 7) {
+    const isCritical = checkpointAgeDays === null || checkpointAgeDays > 14;
     healthScore -= 15;
     issues.push({
-      id: 'sec-backup-stale',
+      id: 'sec-checkpoint-stale',
       severity: isCritical ? 'critico' : 'alerta',
       domain: 'backup',
       title:
-        backupAgeDays === null
-          ? 'Nenhum Checkpoint de Contingência Registrado'
-          : `Backup Local / Checkpoint Desatualizado (${backupAgeDays} dias)`,
+        checkpointAgeDays === null
+          ? 'Nenhum Hash Local de Contagens Registrado'
+          : `Hash Local de Contagens Desatualizado (${checkpointAgeDays} dias)`,
       description:
-        'Não há snapshot recente validado por SHA-256 para recuperação imediata da boutique.',
+        'O registro local calcula um hash apenas das contagens; não valida o conteúdo dos registros nem contém dados recuperáveis.',
       recommendation:
-        'Gere um Checkpoint Local ou exporte o Cofre Criptografado AES-256-GCM (.tfvault.json).',
+        'Exporte o Cofre JSON/AES-256-GCM, armazene-o em local protegido e valide o arquivo; o hash de contagens não substitui um backup nem um teste de restauração.',
       targetTab: 'governance',
     });
   }
@@ -305,7 +308,7 @@ export async function runBoutiqueSecurityDiagnostic(params: {
       maxSellers: MAX_BOUTIQUE_SELLERS,
       blockedLoginsCount,
       unconfirmedAppointmentsCount,
-      backupAgeDays,
+      checkpointAgeDays,
       pinEnabled,
     },
   };

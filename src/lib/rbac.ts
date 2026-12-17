@@ -31,6 +31,8 @@ export function isMasterAccountEmail(email?: string | null): boolean {
 export interface RoleCapabilities {
   canViewAdminSection: boolean;
   canManageCostsAndDre: boolean;
+  canManageCatalog: boolean;
+  canViewCostData: boolean;
   canManageSellersAndGoals: boolean;
   canManageBackupAndAudit: boolean;
   canManageSettings: boolean;
@@ -47,6 +49,8 @@ export function getRoleCapabilities(
     return {
       canViewAdminSection: true,
       canManageCostsAndDre: true,
+      canManageCatalog: true,
+      canViewCostData: true,
       canManageSellersAndGoals: true,
       canManageBackupAndAudit: true,
       canManageSettings: true,
@@ -58,11 +62,13 @@ export function getRoleCapabilities(
   return {
     canViewAdminSection: false,
     canManageCostsAndDre: false,
+    canManageCatalog: false,
+    canViewCostData: false,
     canManageSellersAndGoals: false,
     canManageBackupAndAudit: false,
     canManageSettings: false,
     canDeleteCriticalRecords: false,
-    canAccessAllSellersFilter: true,
+    canAccessAllSellersFilter: isMaster,
     canManageMasterAccess: false,
   };
 }
@@ -80,7 +86,6 @@ export const SELLER_ALLOWED_TABS: ActiveTab[] = [
   'consignments',
   'alerts',
   'whatsapp',
-  'import',
 ];
 
 export function isTabAllowedForRole(tab: ActiveTab, role: UserRoleMode): boolean {
@@ -123,47 +128,52 @@ export function resolveUniqueSellersList(params: {
 
 export function filterNotesByGlobalScope(
   notes: PromissoryNote[],
-  sellerFilter: string
+  sellerFilter: string,
+  allowAllSellers = true
 ): PromissoryNote[] {
   const sKey = normalizeFilterKey(sellerFilter);
-  if (!sKey || sKey === ALL_SELLERS_FILTER) return notes;
+  if (allowAllSellers && (!sKey || sKey === ALL_SELLERS_FILTER)) return notes;
   return notes.filter((n) => normalizeFilterKey(n.sellerName) === sKey);
 }
 
 export function filterInstallmentsByGlobalScope(
   installments: InstallmentComputed[],
   notesMap: Map<string, PromissoryNote>,
-  sellerFilter: string
+  sellerFilter: string,
+  allowAllSellers = true
 ): InstallmentComputed[] {
   const sKey = normalizeFilterKey(sellerFilter);
-  if (!sKey || sKey === ALL_SELLERS_FILTER) {
+  if (allowAllSellers && (!sKey || sKey === ALL_SELLERS_FILTER)) {
     return installments;
   }
   return installments.filter((inst) => {
     const note = notesMap.get(inst.noteId);
-    const s = inst.sellerName || note?.sellerName || '';
+    const s = note?.sellerName || inst.sellerName || '';
     return normalizeFilterKey(s) === sKey;
   });
 }
 
 export function filterAppointmentsByGlobalScope(
   appointments: BoutiqueAppointment[],
-  sellerFilter: string
+  sellerFilter: string,
+  allowAllSellers = true
 ): BoutiqueAppointment[] {
   const sKey = normalizeFilterKey(sellerFilter);
-  if (!sKey || sKey === ALL_SELLERS_FILTER) return appointments;
+  if (allowAllSellers && (!sKey || sKey === ALL_SELLERS_FILTER)) return appointments;
   return appointments.filter((a) => normalizeFilterKey(a.sellerName) === sKey);
 }
 
 export function filterTransactionsByGlobalScope(
   transactions: FinancialTransaction[],
-  sellerFilter: string
+  sellerFilter: string,
+  notesMap?: Map<string, PromissoryNote>,
+  allowAllSellers = true
 ): FinancialTransaction[] {
   const sKey = normalizeFilterKey(sellerFilter);
-  if (!sKey || sKey === ALL_SELLERS_FILTER) return transactions;
+  if (allowAllSellers && (!sKey || sKey === ALL_SELLERS_FILTER)) return transactions;
   return transactions.filter((t) => {
-    if (t.type === 'despesa') return true;
-    return !t.sellerName || normalizeFilterKey(t.sellerName) === sKey;
+    const sellerName = (t.noteId ? notesMap?.get(t.noteId)?.sellerName : '') || t.sellerName;
+    return normalizeFilterKey(sellerName) === sKey;
   });
 }
 

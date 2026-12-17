@@ -16,6 +16,7 @@ import {
   formatPercent,
 } from '../lib/financeEngine';
 import { validateBrazilianTaxId } from '../lib/brazilianTaxId';
+import { auth } from '../lib/firebase';
 
 interface BusinessInsightsPanelProps {
   businessName: string;
@@ -149,9 +150,17 @@ export const BusinessInsightsPanel: React.FC<BusinessInsightsPanelProps> = ({
     setLoading(true);
     setError(null);
     try {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error('Sua sessão expirou. Entre novamente para usar a consultoria IA.');
+      }
+      const idToken = await currentUser.getIdToken();
       const response = await fetch('/api/ai/boutique-copilot', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           question: prompt,
           activeTab: 'reports',

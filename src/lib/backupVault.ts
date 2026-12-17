@@ -6,6 +6,7 @@ export interface BoutiqueVaultCounts {
   accounts: number;
   transactions: number;
   appointments: number;
+  consignments: number;
   sellers: number;
 }
 
@@ -198,7 +199,19 @@ export async function recordBoutiqueCheckpoint(
   uid: string,
   counts: BoutiqueVaultCounts
 ): Promise<BoutiqueCheckpointEntry[]> {
-  if (!uid || typeof localStorage === 'undefined') return [];
+  if (!uid.trim()) {
+    throw new Error('Não foi possível vincular o checkpoint à conta autenticada.');
+  }
+  let storage: Storage | undefined;
+  try {
+    storage = globalThis.localStorage;
+  } catch {
+    throw new Error('O armazenamento local não está disponível neste navegador.');
+  }
+  if (!storage) {
+    throw new Error('O armazenamento local não está disponível neste navegador.');
+  }
+
   const fingerprint = await computeBoutiqueFingerprint(counts);
   const existing = listBoutiqueCheckpoints(uid);
   const entry: BoutiqueCheckpointEntry = {
@@ -209,9 +222,18 @@ export async function recordBoutiqueCheckpoint(
   };
   const next = [entry, ...existing].slice(0, 10);
   try {
-    localStorage.setItem(`${CHECKPOINT_STORAGE_PREFIX}${uid}`, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota restrictions
+    storage.setItem(`${CHECKPOINT_STORAGE_PREFIX}${uid}`, JSON.stringify(next));
+  } catch (error) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      ((error as { name: unknown }).name === 'QuotaExceededError' ||
+        (error as { name: unknown }).name === 'NS_ERROR_DOM_QUOTA_REACHED')
+    ) {
+      throw new Error('O armazenamento local está cheio; o checkpoint não foi salvo. Exporte o cofre para outro local.');
+    }
+    throw error;
   }
   return next;
 }
