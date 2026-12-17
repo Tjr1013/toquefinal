@@ -10,12 +10,15 @@ import {
   ClientRegistrationRecord,
   ClientScoreSummary,
   ClientSummary,
+  DailyComparisonPoint,
   FinancialAccount,
   FinancialHealthMonthPoint,
   FinancialMetrics,
   FinancialTransaction,
   InstallmentComputed,
+  MonthlyYoYComparisonPoint,
   PromissoryNote,
+  AnnualYearComparisonRow,
 } from '../types/finance';
 import { BoutiqueSecurityDiagnostic } from './auditEngine';
 import { formatCurrencyBRL, formatDateBR, formatPercent, todayISO } from './financeEngine';
@@ -231,6 +234,229 @@ export function downloadAnnualReportPdf(params: {
   });
 
   const filename = `Relatorio_Anual_12M_Toque_Final_${todayISO()}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+export function downloadComparativeReportPdf(params: {
+  businessName: string;
+  selectedYear: number;
+  dailySeries: DailyComparisonPoint[];
+  monthlySeries: MonthlyYoYComparisonPoint[];
+  annualSeries: AnnualYearComparisonRow[];
+}): string {
+  const { businessName, selectedYear, dailySeries, monthlySeries, annualSeries } = params;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  let y = applyBoutiquePdfHeader(
+    doc,
+    'Comparativo Diário, Mensal & Histórico',
+    `Comparação do ano ${selectedYear} com ${selectedYear - 1} e histórico disponível`,
+    businessName
+  );
+
+  doc.setTextColor(17, 24, 39);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('1. Comparativo diário — período atual vs mesmas datas do ano anterior', 14, y);
+  autoTable(doc, {
+    startY: y + 4,
+    head: [[
+      'Data',
+      'Data ano ant.',
+      'Vendas atuais',
+      'Vendas ant.',
+      'Receita atual',
+      'Receita ant.',
+      'Despesas atuais',
+      'Despesas ant.',
+      'Lucro atual',
+      'Lucro ant.',
+      'Var. receita',
+    ]],
+    body: dailySeries.map((day) => [
+      `${day.weekday} ${day.dateLabel}`,
+      day.prevYearDate.split('-').reverse().join('/'),
+      String(day.salesCount),
+      String(day.prevYearSalesCount),
+      formatCurrencyBRL(day.currentRevenue),
+      formatCurrencyBRL(day.prevYearRevenue),
+      formatCurrencyBRL(day.currentExpenses),
+      formatCurrencyBRL(day.prevYearExpenses),
+      formatCurrencyBRL(day.currentProfit),
+      formatCurrencyBRL(day.prevYearProfit),
+      day.deltaRevenuePct === null ? 'Sem base' : `${day.deltaRevenuePct > 0 ? '+' : ''}${day.deltaRevenuePct.toFixed(1)}%`,
+    ]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 7, cellPadding: 1.8 },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.addPage();
+  y = applyBoutiquePdfHeader(
+    doc,
+    'Comparativo Diário — Vendas & Crédito',
+    `Vendas, promissórias emitidas e ticket médio nos mesmos dias`,
+    businessName
+  );
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('2. Atividade comercial diária', 14, y);
+  autoTable(doc, {
+    startY: y + 4,
+    head: [[
+      'Data',
+      'Vendas atuais',
+      'Vendas ant.',
+      'Promissórias atuais',
+      'Promissórias ant.',
+      'Ticket atual',
+      'Ticket ant.',
+      'Variação da receita',
+    ]],
+    body: dailySeries.map((day) => [
+      `${day.weekday} ${day.dateLabel}`,
+      String(day.salesCount),
+      String(day.prevYearSalesCount),
+      formatCurrencyBRL(day.currentIssued),
+      formatCurrencyBRL(day.prevYearIssued),
+      formatCurrencyBRL(day.avgTicketDay),
+      formatCurrencyBRL(day.prevYearAvgTicketDay),
+      day.deltaRevenuePct === null ? 'Sem base' : `${day.deltaRevenuePct > 0 ? '+' : ''}${day.deltaRevenuePct.toFixed(1)}%`,
+    ]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 8, cellPadding: 2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.addPage();
+  y = applyBoutiquePdfHeader(
+    doc,
+    'Comparativo Mensal YoY',
+    `Receita, despesas, resultado e promissórias — ${selectedYear} vs ${selectedYear - 1}`,
+    businessName
+  );
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text(`3. Comparativo mensal — ${selectedYear} vs ${selectedYear - 1}`, 14, y);
+  autoTable(doc, {
+    startY: y + 4,
+    head: [[
+      'Mês',
+      'Receita ano',
+      'Receita ant.',
+      'Var. receita',
+      'Despesas ano',
+      'Despesas ant.',
+      'Lucro ano',
+      'Lucro ant.',
+      'Margem ano',
+      'Margem ant.',
+      'Promissórias ano',
+      'Promissórias ant.',
+    ]],
+    body: monthlySeries.map((month) => [
+      month.monthFull,
+      formatCurrencyBRL(month.currentRevenue),
+      formatCurrencyBRL(month.prevYearRevenue),
+      month.yoyRevenueDeltaPct === null ? 'Sem base' : `${month.yoyRevenueDeltaPct > 0 ? '+' : ''}${month.yoyRevenueDeltaPct.toFixed(1)}%`,
+      formatCurrencyBRL(month.currentExpenses),
+      formatCurrencyBRL(month.prevYearExpenses),
+      formatCurrencyBRL(month.currentNetProfit),
+      formatCurrencyBRL(month.prevYearNetProfit),
+      formatPercent(month.currentMarginPct),
+      formatPercent(month.prevYearMarginPct),
+      formatCurrencyBRL(month.currentNotesIssued),
+      formatCurrencyBRL(month.prevYearNotesIssued),
+    ]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 7, cellPadding: 1.8 },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.addPage();
+  y = applyBoutiquePdfHeader(
+    doc,
+    'Histórico Anual — Financeiro',
+    'Indicadores anuais e variações calculadas contra o ano calendário anterior',
+    businessName
+  );
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('4. Resultado financeiro por ano', 14, y);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(
+    'O ano vigente acumula dados até a data de emissão; as variações YoY comparam o mesmo período no ano anterior.',
+    14,
+    y + 5
+  );
+  autoTable(doc, {
+    startY: y + 9,
+    head: [[
+      'Ano',
+      'Receita recebida',
+      'Receita pendente',
+      'Despesas total',
+      'Resultado líquido',
+      'Margem',
+      'Var. receita YoY',
+      'Var. resultado YoY',
+    ]],
+    body: annualSeries.map((year) => [
+      String(year.year),
+      formatCurrencyBRL(year.revenuePaid),
+      formatCurrencyBRL(year.revenuePending),
+      formatCurrencyBRL(year.totalExpenses),
+      formatCurrencyBRL(year.netResult),
+      formatPercent(year.netMarginPct),
+      year.yoyRevenueDeltaPct === null ? 'Sem base' : `${year.yoyRevenueDeltaPct > 0 ? '+' : ''}${year.yoyRevenueDeltaPct.toFixed(1)}%`,
+      year.yoyProfitDeltaPct === null ? 'Sem base' : `${year.yoyProfitDeltaPct > 0 ? '+' : ''}${year.yoyProfitDeltaPct.toFixed(1)}%`,
+    ]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 8, cellPadding: 2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  doc.addPage();
+  y = applyBoutiquePdfHeader(
+    doc,
+    'Histórico Anual — Clientes, Crédito & Operação',
+    'Promissórias, recuperação de carteira, atendimentos e consignados',
+    businessName
+  );
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('5. Carteira e atividade por ano', 14, y);
+  autoTable(doc, {
+    startY: y + 4,
+    head: [[
+      'Ano',
+      'Promissórias emitidas',
+      'Notas',
+      'Recebido notas',
+      'Saldo aberto atual',
+      'Recebido / emitido',
+      'Ticket médio nota',
+      'Atendimentos',
+      'Consignado convertido',
+    ]],
+    body: annualSeries.map((year) => [
+      String(year.year),
+      formatCurrencyBRL(year.notesIssuedTotal),
+      String(year.notesCount),
+      formatCurrencyBRL(year.notesReceived),
+      formatCurrencyBRL(year.notesOpen),
+      formatPercent(year.recoveryRatePct),
+      formatCurrencyBRL(year.avgTicketBRL),
+      String(year.completedAppointments),
+      formatCurrencyBRL(year.consignmentsConvertedBRL),
+    ]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 8, cellPadding: 2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  const filename = `Comparativo_Diario_Mensal_Anual_Toque_Final_${todayISO()}.pdf`;
   doc.save(filename);
   return filename;
 }

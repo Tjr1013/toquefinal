@@ -1611,6 +1611,7 @@ export function computeDailyComparativeSeries(params: {
     issued: number;
     expenses: number;
     salesCount: number;
+    salesAmount: number;
   };
   const byDay = new Map<string, DayAgg>();
   const ensureDay = (d: string): DayAgg | null => {
@@ -1618,7 +1619,7 @@ export function computeDailyComparativeSeries(params: {
     const key = d.slice(0, 10);
     let curr = byDay.get(key);
     if (!curr) {
-      curr = { revenue: 0, issued: 0, expenses: 0, salesCount: 0 };
+      curr = { revenue: 0, issued: 0, expenses: 0, salesCount: 0, salesAmount: 0 };
       byDay.set(key, curr);
     }
     return curr;
@@ -1630,6 +1631,7 @@ export function computeDailyComparativeSeries(params: {
     if (d) {
       d.issued += n.totalAmount;
       d.salesCount += 1;
+      d.salesAmount += n.totalAmount;
     }
   }
 
@@ -1647,6 +1649,7 @@ export function computeDailyComparativeSeries(params: {
       if (!tx.installmentId && tx.status === 'pago') {
         d.revenue += tx.amount;
         d.salesCount += 1;
+        d.salesAmount += tx.amount;
       }
     } else if (tx.status === 'pago') {
       d.expenses += tx.amount;
@@ -1657,8 +1660,8 @@ export function computeDailyComparativeSeries(params: {
   for (let i = days - 1; i >= 0; i -= 1) {
     const date = addDaysISO(refDate, -i);
     const prevYearDate = shiftIsoYear(date, -1);
-    const currAgg = byDay.get(date) || { revenue: 0, issued: 0, expenses: 0, salesCount: 0 };
-    const prevAgg = byDay.get(prevYearDate) || { revenue: 0, issued: 0, expenses: 0, salesCount: 0 };
+    const currAgg = byDay.get(date) || { revenue: 0, issued: 0, expenses: 0, salesCount: 0, salesAmount: 0 };
+    const prevAgg = byDay.get(prevYearDate) || { revenue: 0, issued: 0, expenses: 0, salesCount: 0, salesAmount: 0 };
 
     const currentRevenue = roundCurrency(currAgg.revenue);
     const prevYearRevenue = roundCurrency(prevAgg.revenue);
@@ -1683,13 +1686,15 @@ export function computeDailyComparativeSeries(params: {
       currentRevenue,
       prevYearRevenue,
       currentIssued: roundCurrency(currAgg.issued),
+      prevYearIssued: roundCurrency(prevAgg.issued),
       currentExpenses,
       currentProfit,
       prevYearExpenses,
       prevYearProfit,
       salesCount: currAgg.salesCount,
-      avgTicketDay:
-        currAgg.salesCount > 0 ? roundCurrency((currentRevenue || currAgg.issued) / currAgg.salesCount) : 0,
+      prevYearSalesCount: prevAgg.salesCount,
+      avgTicketDay: currAgg.salesCount > 0 ? roundCurrency(currAgg.salesAmount / currAgg.salesCount) : 0,
+      prevYearAvgTicketDay: prevAgg.salesCount > 0 ? roundCurrency(prevAgg.salesAmount / prevAgg.salesCount) : 0,
       deltaRevenueBRL,
       deltaRevenuePct,
     });
@@ -1702,9 +1707,19 @@ export function computeMonthlyYoYComparison(params: {
   installments: InstallmentComputed[];
   transactions: FinancialTransaction[];
   baseYear?: number;
+  referenceDate?: string;
 }): import('../types/finance').MonthlyYoYComparisonPoint[] {
   const baseYear = params.baseYear ?? new Date().getFullYear();
   const prevYear = baseYear - 1;
+  const [referenceYear, referenceMonth, referenceDay] = (params.referenceDate || todayISO())
+    .split('-')
+    .map(Number);
+  const shouldIncludeDate = (date: string) => {
+    if (baseYear !== referenceYear || Number(date.slice(5, 7)) !== referenceMonth) return true;
+    const dateYear = Number(date.slice(0, 4));
+    if (dateYear !== baseYear && dateYear !== prevYear) return true;
+    return Number(date.slice(8, 10)) <= referenceDay;
+  };
 
   type MonthAgg = { revenue: number; expenses: number; notesIssued: number };
   const byMonth = new Map<string, MonthAgg>();
@@ -1720,19 +1735,22 @@ export function computeMonthlyYoYComparison(params: {
   };
 
   for (const n of params.notes) {
-    if (n.status === 'cancelada') continue;
+    if (n.status === 'cancelada' || !shouldIncludeDate(n.openingDate)) continue;
     const m = ensureMonth(getMonthKey(n.openingDate));
     if (m) m.notesIssued += n.totalAmount;
   }
 
   for (const inst of params.installments) {
-    if (inst.noteStatus === 'cancelada' || inst.paidAmount <= 0) continue;
-    const m = ensureMonth(getMonthKey(inst.paidDate || inst.dueDate));
+    const effectiveDate = inst.paidDate || inst.dueDate;
+    if (inst.noteStatus === 'cancelada' || inst.paidAmount <= 0 || !shouldIncludeDate(effectiveDate)) continue;
+    const m = ensureMonth(getMonthKey(effectiveDate));
     if (m) m.revenue += inst.paidAmount;
   }
 
   for (const tx of params.transactions) {
-    const mk = getMonthKey(tx.status === 'pago' && tx.paidDate ? tx.paidDate : tx.dueDate);
+    const effectiveDate = tx.status === 'pago' && tx.paidDate ? tx.paidDate : tx.dueDate;
+    if (!shouldIncludeDate(effectiveDate)) continue;
+    const mk = getMonthKey(effectiveDate);
     const m = ensureMonth(mk);
     if (!m) continue;
     if (tx.type === 'receita') {
@@ -1810,6 +1828,8 @@ export function computeMultiYearComparisonTable(params: {
   consignments?: import('../types/finance').BoutiqueConsignment[];
 }): import('../types/finance').AnnualYearComparisonRow[] {
   const currentYear = new Date().getFullYear();
+  const currentDate = todayISO();
+  const previousYearCutoff = shiftIsoYear(currentDate, -1);
   const yearsSet = new Set<number>([currentYear, currentYear - 1]);
 
   const addYear = (iso: string) => {
@@ -1828,7 +1848,10 @@ export function computeMultiYearComparisonTable(params: {
 
   const rawRows = years.map((year) => {
     const yStr = String(year);
-    const yrNotes = params.notes.filter((n) => n.status !== 'cancelada' && n.openingDate.startsWith(yStr));
+    const cutoffDate = year === currentYear ? currentDate : `${year}-12-31`;
+    const yrNotes = params.notes.filter(
+      (n) => n.status !== 'cancelada' && n.openingDate.startsWith(yStr) && n.openingDate <= cutoffDate
+    );
     const yrInsts = params.installments.filter((i) => i.noteStatus !== 'cancelada');
 
     let revenuePaid = 0;
@@ -1840,20 +1863,22 @@ export function computeMultiYearComparisonTable(params: {
     let notesOpen = 0;
 
     for (const inst of yrInsts) {
-      const paidYr = (inst.paidDate || inst.dueDate).slice(0, 4);
+      const effectiveDate = inst.paidDate || inst.dueDate;
+      if (effectiveDate > cutoffDate) continue;
+      const paidYr = effectiveDate.slice(0, 4);
       const dueYr = inst.dueDate.slice(0, 4);
       if (inst.paidAmount > 0 && paidYr === yStr) {
         revenuePaid += inst.paidAmount;
         notesReceived += inst.paidAmount;
       }
-      if (inst.remainingAmount > 0 && dueYr === yStr) {
+      if (inst.remainingAmount > 0 && dueYr === yStr && inst.dueDate <= cutoffDate) {
         notesOpen += inst.remainingAmount;
       }
     }
 
     for (const tx of params.transactions) {
       const eff = tx.status === 'pago' && tx.paidDate ? tx.paidDate : tx.dueDate;
-      if (!eff.startsWith(yStr)) continue;
+      if (!eff.startsWith(yStr) || eff > cutoffDate) continue;
       if (tx.type === 'receita') {
         if (!tx.installmentId) {
           if (tx.status === 'pago') revenuePaid += tx.amount;
@@ -1876,11 +1901,11 @@ export function computeMultiYearComparisonTable(params: {
     const recoveryRatePct = notesIssuedTotal > 0 ? Number(((notesReceived / notesIssuedTotal) * 100).toFixed(1)) : 0;
     const avgTicketBRL = yrNotes.length > 0 ? roundCurrency(notesIssuedTotal / yrNotes.length) : 0;
     const completedAppointments = (params.appointments || []).filter(
-      (a) => a.date.startsWith(yStr) && a.status === 'concluido'
+      (a) => a.date.startsWith(yStr) && a.date <= cutoffDate && a.status === 'concluido'
     ).length;
     const consignmentsConvertedBRL = roundCurrency(
       (params.consignments || [])
-        .filter((c) => c.withdrawnDate.startsWith(yStr))
+        .filter((c) => c.withdrawnDate.startsWith(yStr) && c.withdrawnDate <= cutoffDate)
         .reduce((s, c) => s + (c.convertedValue || 0), 0)
     );
 
@@ -1907,19 +1932,51 @@ export function computeMultiYearComparisonTable(params: {
     };
   });
 
+  let previousYearToDateRevenue = 0;
+  let previousYearToDateExpenses = 0;
+  for (const inst of params.installments) {
+    const effectiveDate = inst.paidDate || inst.dueDate;
+    if (
+      inst.noteStatus !== 'cancelada' &&
+      inst.paidAmount > 0 &&
+      effectiveDate.startsWith(String(currentYear - 1)) &&
+      effectiveDate <= previousYearCutoff
+    ) {
+      previousYearToDateRevenue += inst.paidAmount;
+    }
+  }
+  for (const tx of params.transactions) {
+    const effectiveDate = tx.status === 'pago' && tx.paidDate ? tx.paidDate : tx.dueDate;
+    if (!effectiveDate.startsWith(String(currentYear - 1)) || effectiveDate > previousYearCutoff) continue;
+    if (tx.type === 'receita' && tx.status === 'pago' && !tx.installmentId) {
+      previousYearToDateRevenue += tx.amount;
+    } else if (tx.type === 'despesa' && tx.status === 'pago') {
+      previousYearToDateExpenses += tx.amount;
+    }
+  }
+  previousYearToDateRevenue = roundCurrency(previousYearToDateRevenue);
+  const previousYearToDateResult = roundCurrency(
+    previousYearToDateRevenue - previousYearToDateExpenses
+  );
+
+  const rowsByYear = new Map(rawRows.map((row) => [row.year, row]));
   return rawRows
-    .map((row, idx) => {
-      if (idx === 0) return row;
-      const prev = rawRows[idx - 1];
+    .map((row) => {
+      const prev = rowsByYear.get(row.year - 1);
+      if (!prev) return row;
+      const previousRevenue =
+        row.year === currentYear ? previousYearToDateRevenue : prev.revenuePaid;
+      const previousNetResult =
+        row.year === currentYear ? previousYearToDateResult : prev.netResult;
       return {
         ...row,
         yoyRevenueDeltaPct:
-          prev.revenuePaid > 0
-            ? Number((((row.revenuePaid - prev.revenuePaid) / prev.revenuePaid) * 100).toFixed(1))
+          previousRevenue > 0
+            ? Number((((row.revenuePaid - previousRevenue) / previousRevenue) * 100).toFixed(1))
             : null,
         yoyProfitDeltaPct:
-          prev.netResult !== 0
-            ? Number((((row.netResult - prev.netResult) / Math.abs(prev.netResult)) * 100).toFixed(1))
+          previousNetResult !== 0
+            ? Number((((row.netResult - previousNetResult) / Math.abs(previousNetResult)) * 100).toFixed(1))
             : null,
       };
     })

@@ -1705,6 +1705,10 @@ function AppContent() {
                   businessName={businessName}
                   annualHealthSeries={annualHealthSeries}
                   transactions={scopedTransactions}
+                  notes={scopedNotes}
+                  installments={scopedInstallments}
+                  appointments={scopedAppointments}
+                  consignments={scopedConsignments}
                   metrics={metrics}
                   storeMonthlyHours={storeMonthlyHours}
                   monthlyRevenueGoal={monthlyRevenueGoal}
@@ -3277,6 +3281,7 @@ function AppContent() {
                   accounts={accounts}
                   transactions={scopedTransactions}
                   appointments={scopedAppointments}
+                  consignments={scopedConsignments}
                   clientSummaries={clientSummaries}
                   clientScores={clientScoresResult.byNameMap}
                   notes={scopedNotes}

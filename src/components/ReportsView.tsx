@@ -3,6 +3,7 @@ import { Download, FileJson, Printer } from 'lucide-react';
 import {
   BoutiqueAppointment,
   BoutiqueClient,
+  BoutiqueConsignment,
   BoutiqueInventoryMetrics,
   BoutiqueProduct,
   ClientScoreSummary,
@@ -18,6 +19,7 @@ import { SCORE_TIER_META } from '../lib/clientScoreEngine';
 import { exportFullBoutiqueWorkbook } from '../lib/excelEngine';
 import { exportFullJsonBackup, printExecutiveBoutiqueReport } from '../lib/reportExport';
 import { downloadMonthlyExecutivePdf } from '../lib/pdfReport';
+import { BusinessInsightsPanel } from './BusinessInsightsPanel';
 
 interface ReportsViewProps {
   businessName: string;
@@ -28,6 +30,7 @@ interface ReportsViewProps {
   accounts: FinancialAccount[];
   transactions: FinancialTransaction[];
   appointments: BoutiqueAppointment[];
+  consignments: BoutiqueConsignment[];
   clientSummaries: ClientSummary[];
   clientScores?: Map<string, ClientScoreSummary>;
   notes: PromissoryNote[];
@@ -46,6 +49,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   accounts,
   transactions,
   appointments,
+  consignments,
   clientSummaries,
   clientScores,
   notes,
@@ -200,6 +204,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </button>
         </div>
       </div>
+
+      <BusinessInsightsPanel
+        businessName={businessName}
+        metrics={metrics}
+        clients={clients}
+        products={products}
+        appointments={appointments}
+        notes={notes}
+        installments={installments}
+        transactions={transactions}
+        consignments={consignments}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {metricGroups.map((group) => (

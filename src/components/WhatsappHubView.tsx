@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BellRing,
   CalendarClock,
   CalendarPlus,
@@ -7,6 +8,7 @@ import {
   ClipboardPaste,
   Copy,
   Download,
+  LoaderCircle,
   Mail,
   MessageCircle,
   PackageCheck,
@@ -98,6 +100,22 @@ function renderTemplate(template: string, vars: Record<string, string>): string 
   return out;
 }
 
+interface AiCommunicationDraft {
+  subject: string;
+  body: string;
+  toneNotes: string;
+  model?: string;
+}
+
+const COMMUNICATION_SCENARIOS = [
+  { value: 'cobranca', label: 'Cobrança cordial' },
+  { value: 'aviso_vencimento', label: 'Lembrete de vencimento' },
+  { value: 'retorno_consignado', label: 'Retorno de consignado' },
+  { value: 'lancamento_colecao', label: 'Lançamento de coleção' },
+  { value: 'pos_venda', label: 'Pós-venda VIP' },
+  { value: 'confirmacao_atendimento', label: 'Confirmação de atendimento' },
+];
+
 export function WhatsappHubView({
   clients,
   installments,
@@ -126,6 +144,12 @@ export function WhatsappHubView({
     () => loadNotificationAutomationConfig(businessName).newsSubject
   );
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [aiChannel, setAiChannel] = useState<NotificationChannel>('whatsapp');
+  const [aiScenario, setAiScenario] = useState(COMMUNICATION_SCENARIOS[2].value);
+  const [aiDetails, setAiDetails] = useState('');
+  const [aiDraft, setAiDraft] = useState<AiCommunicationDraft | null>(null);
+  const [aiDraftError, setAiDraftError] = useState<string | null>(null);
+  const [generatingAiDraft, setGeneratingAiDraft] = useState(false);
 
   // Inbound WhatsApp message parser state
   const [inboundText, setInboundText] = useState(
@@ -231,6 +255,52 @@ export function WhatsappHubView({
     setAutoConfig(updated);
     saveNotificationAutomationConfig(updated);
     setFeedbackMsg('Regras de notificações automáticas (WhatsApp & E-mail) salvas com sucesso.');
+  };
+
+  const handleGenerateAiDraft = async () => {
+    setGeneratingAiDraft(true);
+    setAiDraftError(null);
+    try {
+      const response = await fetch('/api/ai/generate-communication', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: aiChannel,
+          scenario: aiScenario,
+          clientName: 'Cliente VIP',
+          businessName,
+          details: aiDetails.trim(),
+        }),
+      });
+      const result = (await response.json()) as Partial<AiCommunicationDraft> & { error?: string };
+      if (!response.ok) {
+        throw new Error(result.error || `Falha ao gerar a mensagem (HTTP ${response.status}).`);
+      }
+      if (typeof result.body !== 'string' || !result.body.trim()) {
+        throw new Error('A IA retornou um rascunho vazio. Tente novamente.');
+      }
+      setAiDraft({
+        subject: typeof result.subject === 'string' ? result.subject : '',
+        body: result.body,
+        toneNotes: typeof result.toneNotes === 'string' ? result.toneNotes : '',
+        model: result.model,
+      });
+    } catch (requestError) {
+      setAiDraftError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'Erro inesperado ao gerar o rascunho com Gemini.'
+      );
+    } finally {
+      setGeneratingAiDraft(false);
+    }
+  };
+
+  const handleApplyAiDraft = () => {
+    if (!aiDraft) return;
+    setCampaignMessage(aiDraft.body);
+    if (aiDraft.subject) setNewsSubject(aiDraft.subject);
+    setFeedbackMsg('Rascunho aplicado ao modelo da campanha. Revise e personalize antes de enviar.');
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -942,6 +1012,106 @@ export function WhatsappHubView({
 
       {segment === 'campanha' && (
         <div className="space-y-4">
+          <section className="bg-[#111114] border border-violet-500/30 rounded-xl p-4 space-y-3">
+            <div className="flex items-start gap-2">
+              <Sparkles className="mt-0.5 h-4 w-4 text-violet-300" />
+              <div>
+                <h3 className="text-sm font-semibold text-white">Criar rascunho com Gemini</h3>
+                <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                  Gere uma mensagem de cobrança, consignado ou campanha e revise antes de usar. O texto será enviado à API Gemini; não informe CPF, telefone, e-mail ou dados financeiros identificáveis.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <label className="text-xs text-zinc-400">
+                Canal
+                <select
+                  value={aiChannel}
+                  onChange={(event) => setAiChannel(event.target.value as NotificationChannel)}
+                  className="mt-1 block w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-sm text-white"
+                >
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="email">E-mail</option>
+                </select>
+              </label>
+              <label className="text-xs text-zinc-400 md:col-span-2">
+                Situação
+                <select
+                  value={aiScenario}
+                  onChange={(event) => setAiScenario(event.target.value)}
+                  className="mt-1 block w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-sm text-white"
+                >
+                  {COMMUNICATION_SCENARIOS.map((scenario) => (
+                    <option key={scenario.value} value={scenario.value}>{scenario.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label htmlFor="ai-communication-details" className="block text-xs text-zinc-400">
+              Contexto geral (opcional, sem dados pessoais)
+            </label>
+            <textarea
+              id="ai-communication-details"
+              value={aiDetails}
+              onChange={(event) => setAiDetails(event.target.value)}
+              maxLength={800}
+              rows={2}
+              placeholder="Ex.: coleção de verão chegou; convite para conhecer as novidades na loja."
+              className="w-full resize-y rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-sm text-white placeholder:text-zinc-600 focus:border-violet-400 focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-zinc-500">
+                O botão abaixo cria apenas um rascunho — não dispara mensagens.
+              </span>
+              <button
+                type="button"
+                onClick={handleGenerateAiDraft}
+                disabled={generatingAiDraft}
+                className="inline-flex items-center gap-2 rounded-lg bg-violet-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {generatingAiDraft ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {generatingAiDraft ? 'Gerando...' : 'Gerar rascunho'}
+              </button>
+            </div>
+
+            {aiDraftError && (
+              <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-800 bg-red-950/30 p-3 text-xs text-red-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{aiDraftError}</span>
+              </div>
+            )}
+
+            {aiDraft && (
+              <div aria-live="polite" className="rounded-lg border border-violet-500/25 bg-violet-950/10 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {aiDraft.subject && <p className="text-xs font-semibold text-white">Assunto: {aiDraft.subject}</p>}
+                  {aiDraft.model && <span className="text-[10px] text-violet-300">{aiDraft.model}</span>}
+                </div>
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-200">{aiDraft.body}</p>
+                {aiDraft.toneNotes && <p className="text-[11px] text-zinc-500">{aiDraft.toneNotes}</p>}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy('ai-communication-draft', aiDraft.body)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-1.5 text-xs text-zinc-200 hover:border-violet-400"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {copiedId === 'ai-communication-draft' ? 'Copiado' : 'Copiar texto'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleApplyAiDraft}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-300"
+                  >
+                    Aplicar ao modelo VIP
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
           <div className="bg-[#111114] border border-zinc-800 rounded-xl p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">

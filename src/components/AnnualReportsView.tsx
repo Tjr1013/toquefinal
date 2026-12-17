@@ -8,6 +8,7 @@ import {
   ComposedChart,
   Legend,
   Line,
+  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -17,22 +18,33 @@ import {
 } from 'recharts';
 import { Clock, Download, TrendingUp, Wallet } from 'lucide-react';
 import {
+  BoutiqueAppointment,
+  BoutiqueConsignment,
   FinancialHealthMonthPoint,
   FinancialMetrics,
   FinancialTransaction,
+  InstallmentComputed,
+  PromissoryNote,
 } from '../types/finance';
 import {
+  computeDailyComparativeSeries,
   computeExpenseBreakdownSlices,
+  computeMonthlyYoYComparison,
+  computeMultiYearComparisonTable,
   formatCompactBRL,
   formatCurrencyBRL,
   formatPercent,
 } from '../lib/financeEngine';
-import { downloadAnnualReportPdf } from '../lib/pdfReport';
+import { downloadAnnualReportPdf, downloadComparativeReportPdf } from '../lib/pdfReport';
 
 interface AnnualReportsViewProps {
   businessName: string;
   annualHealthSeries: FinancialHealthMonthPoint[];
   transactions: FinancialTransaction[];
+  notes: PromissoryNote[];
+  installments: InstallmentComputed[];
+  appointments: BoutiqueAppointment[];
+  consignments: BoutiqueConsignment[];
   metrics: FinancialMetrics;
   storeMonthlyHours: number;
   monthlyRevenueGoal: number;
@@ -50,10 +62,34 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
   businessName,
   annualHealthSeries,
   transactions,
+  notes,
+  installments,
+  appointments,
+  consignments,
   metrics,
   storeMonthlyHours,
   monthlyRevenueGoal,
 }) => {
+  const [comparisonYear, setComparisonYear] = React.useState(new Date().getFullYear());
+  const [comparisonDays, setComparisonDays] = React.useState(30);
+
+  const dailyComparison = useMemo(
+    () => computeDailyComparativeSeries({ notes, installments, transactions, days: comparisonDays }),
+    [notes, installments, transactions, comparisonDays]
+  );
+  const monthlyComparison = useMemo(
+    () => computeMonthlyYoYComparison({ notes, installments, transactions, baseYear: comparisonYear }),
+    [notes, installments, transactions, comparisonYear]
+  );
+  const multiYearComparison = useMemo(
+    () => computeMultiYearComparisonTable({ notes, installments, transactions, appointments, consignments }),
+    [notes, installments, transactions, appointments, consignments]
+  );
+  const comparisonYears = useMemo(
+    () => Array.from(new Set([new Date().getFullYear(), ...multiYearComparison.map((row) => row.year)])).sort((a, b) => b - a),
+    [multiYearComparison]
+  );
+
   const annualTotals = useMemo(() => {
     const revenue = annualHealthSeries.reduce((s, m) => s + m.revenue, 0);
     const expenses = annualHealthSeries.reduce((s, m) => s + m.expenses, 0);
@@ -427,6 +463,281 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="space-y-5">
+        <div className="bg-[#111114] border border-amber-500/35 rounded-xl p-5 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <span className="text-[11px] font-semibold uppercase tracking-widest text-amber-400">
+              Histórico comparativo
+            </span>
+            <h2 className="font-display text-lg font-bold text-white mt-0.5">
+              Comparação diária, mensal e plurianual
+            </h2>
+            <p className="text-xs text-zinc-400 mt-1">
+              Receita recebida, despesas, resultado, promissórias, carteira e atividade operacional. Os dados vêm dos registros cadastrados.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs text-zinc-400">
+              Ano para comparação mensal
+              <select
+                value={comparisonYear}
+                onChange={(event) => setComparisonYear(Number(event.target.value))}
+                className="mt-1 block rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-sm text-white"
+              >
+                {comparisonYears.map((year) => (
+                  <option key={year} value={year}>{year}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs text-zinc-400">
+              Janela diária
+              <select
+                value={comparisonDays}
+                onChange={(event) => setComparisonDays(Number(event.target.value))}
+                className="mt-1 block rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-sm text-white"
+              >
+                <option value={30}>30 dias</option>
+                <option value={90}>90 dias</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                downloadComparativeReportPdf({
+                  businessName,
+                  selectedYear: comparisonYear,
+                  dailySeries: dailyComparison,
+                  monthlySeries: monthlyComparison,
+                  annualSeries: multiYearComparison,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-semibold text-black hover:bg-amber-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Exportar comparativo PDF
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+            <h3 className="font-display text-base font-semibold text-white">
+              Receita diária: atual vs. ano anterior
+            </h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              Comparação com os mesmos dias do ano anterior ({comparisonDays} dias).
+            </p>
+            <div className="h-72 w-full mt-4">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={dailyComparison} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                  <XAxis dataKey="dateLabel" tick={{ fontSize: 10, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: '#a1a1aa' }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(value) => `R$${(value / 1000).toFixed(0)}k`}
+                  />
+                  <Tooltip formatter={(value) => formatCurrencyBRL(Number(value ?? 0))} contentStyle={TOOLTIP_STYLE} />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Line type="monotone" dataKey="currentRevenue" name={`Receita ${new Date().getFullYear()}`} stroke="#D4AF37" strokeWidth={2} dot={false} />
+                  <Line type="monotone" dataKey="prevYearRevenue" name={`Receita ${new Date().getFullYear() - 1}`} stroke="#71717A" strokeWidth={2} dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+            <h3 className="font-display text-base font-semibold text-white">
+              Faturamento mês a mês: {comparisonYear} vs. {comparisonYear - 1}
+            </h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              Receitas recebidas; no mês corrente, os dois anos são comparados até o mesmo dia do mês.
+            </p>
+            <div className="h-72 w-full mt-4">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={monthlyComparison} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                  <XAxis dataKey="monthShort" tick={{ fontSize: 10, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: '#a1a1aa' }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(value) => `R$${(value / 1000).toFixed(0)}k`}
+                  />
+                  <Tooltip formatter={(value) => formatCurrencyBRL(Number(value ?? 0))} contentStyle={TOOLTIP_STYLE} />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar dataKey="currentRevenue" name={`Receita ${comparisonYear}`} fill="#D4AF37" radius={[3, 3, 0, 0]} maxBarSize={22} />
+                  <Bar dataKey="prevYearRevenue" name={`Receita ${comparisonYear - 1}`} fill="#71717A" radius={[3, 3, 0, 0]} maxBarSize={22} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-zinc-800">
+            <h3 className="font-display text-base font-semibold text-white">
+              Tabela mensal comparativa — {comparisonYear} vs. {comparisonYear - 1}
+            </h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              Variação é calculada somente quando existe uma base anterior maior que zero.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1180px] text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-zinc-800 bg-[#141418] text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <th className="py-2.5 px-3">Mês</th>
+                  <th className="py-2.5 px-3 text-right">Receita {comparisonYear}</th>
+                  <th className="py-2.5 px-3 text-right">Receita {comparisonYear - 1}</th>
+                  <th className="py-2.5 px-3 text-right">Var. receita</th>
+                  <th className="py-2.5 px-3 text-right">Despesas {comparisonYear}</th>
+                  <th className="py-2.5 px-3 text-right">Despesas {comparisonYear - 1}</th>
+                  <th className="py-2.5 px-3 text-right">Lucro {comparisonYear}</th>
+                  <th className="py-2.5 px-3 text-right">Lucro {comparisonYear - 1}</th>
+                  <th className="py-2.5 px-3 text-right">Margem atual/anterior</th>
+                  <th className="py-2.5 px-3 text-right">Promissórias atual/anterior</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {monthlyComparison.map((month) => (
+                  <tr key={month.monthIndex} className="hover:bg-zinc-900/50">
+                    <td className="py-2.5 px-3 font-semibold text-white">{month.monthFull}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-emerald-400">{formatCurrencyBRL(month.currentRevenue)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(month.prevYearRevenue)}</td>
+                    <td className={`py-2.5 px-3 font-mono text-right ${month.yoyRevenueDeltaPct !== null && month.yoyRevenueDeltaPct < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                      {month.yoyRevenueDeltaPct === null ? '—' : `${month.yoyRevenueDeltaPct > 0 ? '+' : ''}${month.yoyRevenueDeltaPct.toFixed(1)}%`}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-right text-red-300">{formatCurrencyBRL(month.currentExpenses)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(month.prevYearExpenses)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right font-semibold text-white">{formatCurrencyBRL(month.currentNetProfit)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(month.prevYearNetProfit)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-amber-300">{formatPercent(month.currentMarginPct)} / {formatPercent(month.prevYearMarginPct)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(month.currentNotesIssued)} / {formatCurrencyBRL(month.prevYearNotesIssued)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-zinc-800">
+            <h3 className="font-display text-base font-semibold text-white">
+              Histórico anual — todos os anos com registros
+            </h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              O ano corrente é acumulado até hoje e comparado com o mesmo período do ano anterior; anos anteriores mostram anos-calendário completos.
+            </p>
+            <p className="text-xs text-zinc-500 mt-1">
+              Recebimentos e emissões são fluxos atribuídos ao ano; saldo aberto é a posição atual das parcelas com vencimento naquele ano.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1900px] text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-zinc-800 bg-[#141418] text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <th className="py-2.5 px-3">Ano</th>
+                  <th className="py-2.5 px-3 text-right">Receita recebida</th>
+                  <th className="py-2.5 px-3 text-right">Receita pendente</th>
+                  <th className="py-2.5 px-3 text-right">Custos fixos</th>
+                  <th className="py-2.5 px-3 text-right">Custos variáveis</th>
+                  <th className="py-2.5 px-3 text-right">Custos financeiros</th>
+                  <th className="py-2.5 px-3 text-right">Despesas total</th>
+                  <th className="py-2.5 px-3 text-right">Resultado líquido</th>
+                  <th className="py-2.5 px-3 text-right">Margem</th>
+                  <th className="py-2.5 px-3 text-right">Promissórias emitidas</th>
+                  <th className="py-2.5 px-3 text-right">Qtd. notas</th>
+                  <th className="py-2.5 px-3 text-right">Recebido notas</th>
+                  <th className="py-2.5 px-3 text-right">Saldo aberto atual</th>
+                  <th className="py-2.5 px-3 text-right">Recebido/emitido</th>
+                  <th className="py-2.5 px-3 text-right">Ticket médio nota</th>
+                  <th className="py-2.5 px-3 text-right">Atendimentos</th>
+                  <th className="py-2.5 px-3 text-right">Consignado convertido</th>
+                  <th className="py-2.5 px-3 text-right">Var. receita YoY</th>
+                  <th className="py-2.5 px-3 text-right">Var. resultado YoY</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {multiYearComparison.map((year) => (
+                  <tr key={year.year} className="hover:bg-zinc-900/50">
+                    <td className="py-2.5 px-3 font-bold text-white">{year.year}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-emerald-400">{formatCurrencyBRL(year.revenuePaid)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-amber-300">{formatCurrencyBRL(year.revenuePending)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.fixedExpenses)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.variableExpenses)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.financialExpenses)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-red-300">{formatCurrencyBRL(year.totalExpenses)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right font-semibold">{formatCurrencyBRL(year.netResult)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right text-amber-300">{formatPercent(year.netMarginPct)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.notesIssuedTotal)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{year.notesCount}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.notesReceived)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.notesOpen)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatPercent(year.recoveryRatePct)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.avgTicketBRL)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{year.completedAppointments}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{formatCurrencyBRL(year.consignmentsConvertedBRL)}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{year.yoyRevenueDeltaPct === null ? '—' : `${year.yoyRevenueDeltaPct > 0 ? '+' : ''}${year.yoyRevenueDeltaPct.toFixed(1)}%`}</td>
+                    <td className="py-2.5 px-3 font-mono text-right">{year.yoyProfitDeltaPct === null ? '—' : `${year.yoyProfitDeltaPct > 0 ? '+' : ''}${year.yoyProfitDeltaPct.toFixed(1)}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-zinc-800">
+            <h3 className="font-display text-base font-semibold text-white">
+              Detalhamento diário — atual vs. mesma data no ano anterior
+            </h3>
+            <p className="text-xs text-zinc-400 mt-1">
+              O ticket médio usa vendas registradas no dia; dias sem venda aparecem com valor zero.
+            </p>
+          </div>
+          <div className="overflow-x-auto max-h-[560px]">
+            <table className="w-full min-w-[1450px] text-left border-collapse text-xs">
+              <thead className="sticky top-0">
+                <tr className="border-b border-zinc-800 bg-[#141418] text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <th className="py-2.5 px-3">Dia</th>
+                  <th className="py-2.5 px-3">Data ano anterior</th>
+                  <th className="py-2.5 px-3 text-right">Vendas atual/anterior</th>
+                  <th className="py-2.5 px-3 text-right">Receita atual</th>
+                  <th className="py-2.5 px-3 text-right">Receita anterior</th>
+                  <th className="py-2.5 px-3 text-right">Var. receita</th>
+                  <th className="py-2.5 px-3 text-right">Despesas atual/anterior</th>
+                  <th className="py-2.5 px-3 text-right">Lucro atual</th>
+                  <th className="py-2.5 px-3 text-right">Lucro anterior</th>
+                  <th className="py-2.5 px-3 text-right">Promissórias atuais</th>
+                  <th className="py-2.5 px-3 text-right">Ticket atual/anterior</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {dailyComparison.map((day) => (
+                  <tr key={day.date} className="hover:bg-zinc-900/50">
+                    <td className="py-2 px-3 font-semibold text-white">{day.weekday} {day.dateLabel}</td>
+                    <td className="py-2 px-3 text-zinc-400">{day.prevYearDate.split('-').reverse().join('/')}</td>
+                    <td className="py-2 px-3 font-mono text-right">{day.salesCount} / {day.prevYearSalesCount}</td>
+                    <td className="py-2 px-3 font-mono text-right text-emerald-400">{formatCurrencyBRL(day.currentRevenue)}</td>
+                    <td className="py-2 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(day.prevYearRevenue)}</td>
+                    <td className={`py-2 px-3 font-mono text-right ${day.deltaRevenuePct !== null && day.deltaRevenuePct < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                      {day.deltaRevenuePct === null ? '—' : `${day.deltaRevenuePct > 0 ? '+' : ''}${day.deltaRevenuePct.toFixed(1)}%`}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-right">{formatCurrencyBRL(day.currentExpenses)} / {formatCurrencyBRL(day.prevYearExpenses)}</td>
+                    <td className="py-2 px-3 font-mono text-right font-semibold">{formatCurrencyBRL(day.currentProfit)}</td>
+                    <td className="py-2 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(day.prevYearProfit)}</td>
+                    <td className="py-2 px-3 font-mono text-right">{formatCurrencyBRL(day.currentIssued)}</td>
+                    <td className="py-2 px-3 font-mono text-right">{formatCurrencyBRL(day.avgTicketDay)} / {formatCurrencyBRL(day.prevYearAvgTicketDay)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </div>

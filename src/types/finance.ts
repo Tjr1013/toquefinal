@@ -954,12 +954,15 @@ export interface DailyComparisonPoint {
   currentRevenue: number;
   prevYearRevenue: number;
   currentIssued: number;
+  prevYearIssued: number;
   currentExpenses: number;
   currentProfit: number;
   prevYearExpenses: number;
   prevYearProfit: number;
   salesCount: number;
+  prevYearSalesCount: number;
   avgTicketDay: number;
+  prevYearAvgTicketDay: number;
   deltaRevenueBRL: number;
   deltaRevenuePct: number | null;
 }
