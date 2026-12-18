@@ -23,6 +23,8 @@ import {
 import {
   BoutiqueSeller,
   MAX_BOUTIQUE_SELLERS,
+  SaleReturnExchange,
+  SaleTransactionRecord,
   SellerPerformancePoint,
   SellerStaffRole,
 } from '../types/finance';
@@ -31,6 +33,8 @@ import { formatCurrencyBRL, formatPercent } from '../lib/financeEngine';
 interface SellersAndRoomsViewProps {
   sellers: BoutiqueSeller[];
   sellerPerformance: SellerPerformancePoint[];
+  returnExchanges?: SaleReturnExchange[];
+  salesRecords?: SaleTransactionRecord[];
   canManageSellers: boolean;
   onCreateSeller: (input: Omit<BoutiqueSeller, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateSeller: (sellerId: string, input: Omit<BoutiqueSeller, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
@@ -51,11 +55,14 @@ const ROLE_LABELS: Record<SellerStaffRole, string> = {
   dono_gestor: 'Dono / Gestor',
   gerente: 'Gerente de Loja',
   vendedora: 'Vendedora / Consultora',
+  caixa: 'Operação de Caixa',
 };
 
 export const SellersAndRoomsView: React.FC<SellersAndRoomsViewProps> = ({
   sellers,
   sellerPerformance,
+  returnExchanges = [],
+  salesRecords = [],
   canManageSellers,
   onCreateSeller,
   onUpdateSeller,
@@ -278,6 +285,69 @@ export const SellersAndRoomsView: React.FC<SellersAndRoomsViewProps> = ({
             </div>
           );
         })}
+      </section>
+
+      {/* Simulador Transparente de Comissões (Deduzindo Trocas & Devoluções) */}
+      <section className="bg-[#111114] border border-amber-500/35 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-base font-semibold text-white">
+              Simulador Transparente de Comissões (Líquido de Devoluções)
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Concilia vendas diretas, notas emitidas e estornos/devoluções antes do repasse mensal.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-amber-300">
+            {salesRecords.length} venda(s) PDV · {returnExchanges.length} troca(s)/devolução(ões)
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800 bg-[#141418] text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                <th className="py-2.5 px-4">Consultora</th>
+                <th className="py-2.5 px-4 text-right">Volume Bruto</th>
+                <th className="py-2.5 px-4 text-right">Taxa (%)</th>
+                <th className="py-2.5 px-4 text-right">Comissão Bruta</th>
+                <th className="py-2.5 px-4 text-right">Estorno Devoluções</th>
+                <th className="py-2.5 px-4 text-right">Repasse Líquido</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800/70 font-mono tabular-nums">
+              {sellerPerformance.map((sp) => {
+                const volume = Math.max(sp.realizedSalesRevenue, sp.estimatedRevenue);
+                const sellerDeduction = returnExchanges
+                  .filter(
+                    (r) => r.sellerName.trim().toLowerCase() === sp.sellerName.trim().toLowerCase()
+                  )
+                  .reduce((sum, r) => sum + r.commissionDeductedBRL, 0);
+                const netCommission = Math.max(0, sp.commissionValue - sellerDeduction);
+                return (
+                  <tr key={`sim-${sp.sellerName}`} className="hover:bg-zinc-900/50">
+                    <td className="py-2.5 px-4 font-sans font-semibold text-white">{sp.sellerName}</td>
+                    <td className="py-2.5 px-4 text-right text-zinc-300">{formatCurrencyBRL(volume)}</td>
+                    <td className="py-2.5 px-4 text-right text-amber-300">{sp.commissionPercent}%</td>
+                    <td className="py-2.5 px-4 text-right text-white">{formatCurrencyBRL(sp.commissionValue)}</td>
+                    <td className="py-2.5 px-4 text-right text-red-400">
+                      -{formatCurrencyBRL(sellerDeduction)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-bold text-emerald-400">
+                      {formatCurrencyBRL(netCommission)}
+                    </td>
+                  </tr>
+                );
+              })}
+              {sellerPerformance.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center font-sans text-zinc-500">
+                    Sem dados de comissionamento disponíveis no período.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       {/* Staff Directory Table */}

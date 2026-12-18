@@ -2295,6 +2295,103 @@ export async function seedSamplePortfolio(uid: string): Promise<void> {
   });
 }
 
+export async function clearSamplePortfolio(uid: string): Promise<number> {
+  const sampleClientNames = new Set([
+    'Fernanda Albuquerque Costa',
+    'Camila Mendes Pereira',
+    'Juliana Vasconcelos Lima',
+  ]);
+  const sampleClientCodes = new Set(['TF-001', 'TF-002', 'TF-003']);
+  const sampleSkus = new Set([
+    'CLC-VES-01',
+    'CLC-JNS-02',
+    'RSV-CAM-03',
+    'RSV-CAL-04',
+    'TF-ALF-05',
+    'TF-ACE-06',
+    'RSV-BLZ-02',
+    'TFB-CAM-03',
+  ]);
+  const sampleAccountNames = new Set(['Conta Corrente Toque Final', 'Caixa Loja Boutique']);
+  const sampleQuoteCodes = new Set(['ORC-101', 'ORC-102']);
+  const sampleConsignmentCodes = new Set(['CON-2026-001', 'CON-2026-002']);
+  const sampleSellerNames = new Set(['Amanda Ribeiro', 'Beatriz Nogueira', 'Carla Mendes']);
+  const sampleTxDescriptions = new Set([
+    'Aluguel mensal ponto comercial Toque Final Boutique',
+    'Salário fixo + comissão vendedoras da loja',
+    'Reposição Coleção Outono + Sacolas Personalizadas',
+    'Vendas diretas vitrine (PIX e Débito)',
+    'Faturamento Cartão de Crédito Boutique (mês anterior)',
+    'Aluguel loja física (mês anterior)',
+    'Vendas Balcão — Mesmo Dia do Ano Anterior',
+    'Faturamento Cartão Boutique — Ano Anterior (-13M)',
+    'Aluguel loja física — Ano Anterior',
+  ]);
+
+  const deleteByPredicate = async (
+    colName: string,
+    predicate: (data: Record<string, unknown>) => boolean
+  ): Promise<number> => {
+    const snap = await getDocs(query(collection(db, colName), where('ownerId', '==', uid)));
+    const targets = snap.docs.filter((d) => predicate(d.data() as Record<string, unknown>));
+    if (targets.length === 0) return 0;
+    const batch = writeBatch(db);
+    targets.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    return targets.length;
+  };
+
+  let removed = 0;
+  removed += await deleteByPredicate(
+    'clients',
+    (d) =>
+      sampleClientCodes.has(String(d.recordCode || '')) ||
+      sampleClientNames.has(String(d.name || ''))
+  );
+  removed += await deleteByPredicate('clientRecords', (d) =>
+    sampleClientNames.has(String(d.clientName || ''))
+  );
+  removed += await deleteByPredicate('appointments', (d) =>
+    sampleClientNames.has(String(d.clientName || ''))
+  );
+  removed += await deleteByPredicate('products', (d) => sampleSkus.has(String(d.sku || '')));
+  removed += await deleteByPredicate('quotes', (d) =>
+    sampleQuoteCodes.has(String(d.quoteCode || ''))
+  );
+  removed += await deleteByPredicate('consignments', (d) =>
+    sampleConsignmentCodes.has(String(d.consignmentCode || ''))
+  );
+  removed += await deleteByPredicate('legalTerms', (d) =>
+    sampleClientNames.has(String(d.clientName || ''))
+  );
+  removed += await deleteByPredicate('sellers', (d) =>
+    sampleSellerNames.has(String(d.name || ''))
+  );
+  removed += await deleteByPredicate('promissoryNotes', (d) =>
+    sampleClientNames.has(String(d.clientName || ''))
+  );
+  removed += await deleteByPredicate('installments', (d) =>
+    sampleClientNames.has(String(d.clientName || ''))
+  );
+  removed += await deleteByPredicate('transactions', (d) =>
+    sampleTxDescriptions.has(String(d.description || ''))
+  );
+  removed += await deleteByPredicate('accounts', (d) =>
+    sampleAccountNames.has(String(d.name || ''))
+  );
+
+  await recordAuditLog(uid, {
+    actorName: 'Gestora Boutique',
+    actorRole: 'dono_gestor',
+    action: 'ZERAR_BASE_MODELO',
+    actionType: 'EXCLUIDO',
+    entity: 'sistema',
+    summary: `Dados modelo removidos com segurança (${removed} registro(s) de demonstração excluído(s)).`,
+    status: 'alerta',
+  });
+  return removed;
+}
+
 export function buildCollectionMessage(inst: InstallmentComputed): string {
   const days = inst.daysOverdue;
   const valor = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(

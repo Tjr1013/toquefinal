@@ -81,3 +81,20 @@ test('seller transaction scope excludes unassigned and other sellers transaction
     ['seller-named-todas']
   );
 });
+
+test('backup hub allows employees safe access while restricting critical backups and resets to owner', () => {
+  const owner = getRoleCapabilities('dono_gestor', true);
+  assert.equal(owner.canAccessBackupHub, true);
+  assert.equal(owner.canExportCriticalBackups, true);
+  assert.equal(owner.canResetModelData, true);
+
+  for (const employeeRole of ['gerente', 'caixa', 'vendedora'] as const) {
+    const caps = getRoleCapabilities(employeeRole, false);
+    assert.equal(caps.canAccessBackupHub, true);
+    assert.equal(caps.canExportCriticalBackups, false);
+    assert.equal(caps.canResetModelData, false);
+    assert.equal(isTabAllowedForRole('backup_vault', employeeRole), true);
+    assert.equal(isTabAllowedForRole('governance', employeeRole), false);
+  }
+});
+

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Crown, Lock, Moon, Settings2, Sun, UserCheck, Users } from 'lucide-react';
 import { ThemeVariant, UserRoleMode } from '../types/finance';
-import { ALL_SELLERS_FILTER } from '../lib/rbac';
+import { ALL_SELLERS_FILTER, getRoleDisplayLabel } from '../lib/rbac';
 
 interface TopBarFiltersProps {
   sellersList: string[];
@@ -19,6 +19,13 @@ interface TopBarFiltersProps {
   onLockScreen: () => void;
   onOpenSettings: () => void;
 }
+
+const ROLE_OPTIONS: { value: UserRoleMode; label: string }[] = [
+  { value: 'dono_gestor', label: 'Proprietária' },
+  { value: 'gerente', label: 'Gerente' },
+  { value: 'vendedora', label: 'Vendedora' },
+  { value: 'caixa', label: 'Caixa' },
+];
 
 export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
   sellersList,
@@ -40,7 +47,7 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
 
   return (
     <div className="bg-[#111114]/95 border-b border-zinc-800 px-5 py-2 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-      {/* Left: Vendedora Filter Only (Provador filter removed) */}
+      {/* Left: Vendedora Filter */}
       <div className="flex flex-wrap items-center gap-2">
         {canAccessAllSellersFilter ? (
           <div className="flex items-center gap-1.5 bg-[#18181B] border border-zinc-800 rounded-lg px-2.5 py-1.5">
@@ -63,7 +70,7 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
         ) : (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18181B] border border-zinc-800 text-[11px] text-zinc-300">
             <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            Minha carteira: <strong className="text-white">{operatorLabel || 'Vendedora atual'}</strong>
+            Minha carteira: <strong className="text-white">{operatorLabel || 'Operadora atual'}</strong>
           </span>
         )}
 
@@ -71,7 +78,7 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
           <button
             type="button"
             onClick={() => onChangeSellerFilter(ALL_SELLERS_FILTER)}
-            className="px-2.5 py-1 text-[11px] font-semibold text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-lg"
+            className="px-2.5 py-1 text-[11px] font-semibold text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-lg whitespace-nowrap"
           >
             Limpar Filtro
           </button>
@@ -85,44 +92,37 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
               <UserCheck className="w-3 h-3 text-emerald-400" />
             )}
             <span className="font-semibold text-white">{operatorLabel}</span>
-            <span className="text-zinc-500">· {isMasterSession ? 'Conta Mestre' : 'Vendedora Liberada'}</span>
+            <span className="text-zinc-500">· {getRoleDisplayLabel(activeRole)}</span>
           </span>
         )}
       </div>
 
-      {/* Right: Role Mode Switcher (Master only) + Theme Switcher + PIN Lock + Settings */}
+      {/* Right: Role Simulator (Master only) + Theme + PIN Lock + Settings */}
       <div className="flex flex-wrap items-center gap-2">
         {canSwitchRole ? (
           <div className="inline-flex items-center p-0.5 bg-[#18181B] border border-zinc-800 rounded-lg">
-            <button
-              type="button"
-              onClick={() => onChangeRole('dono_gestor')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeRole === 'dono_gestor'
-                  ? 'bg-red-600 text-white'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Crown className="w-3 h-3 text-amber-300" />
-              Dono / Gestor
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeRole('vendedora')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activeRole === 'vendedora'
-                  ? 'bg-amber-500 text-black font-bold'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <UserCheck className="w-3 h-3" />
-              Simular Vendedora
-            </button>
+            {ROLE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => onChangeRole(opt.value)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  activeRole === opt.value
+                    ? opt.value === 'dono_gestor'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-amber-500 text-black font-bold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {opt.value === 'dono_gestor' && <Crown className="w-3 h-3 text-amber-300" />}
+                {opt.label}
+              </button>
+            ))}
           </div>
         ) : (
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
             <UserCheck className="w-3 h-3" />
-            Modo Vendedora (Restrito)
+            {getRoleDisplayLabel(activeRole)}
           </span>
         )}
 
@@ -154,7 +154,7 @@ export const TopBarFilters: React.FC<TopBarFiltersProps> = ({
             type="button"
             onClick={onLockScreen}
             title="Bloquear balcão com PIN"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#18181B] border border-zinc-800 hover:border-red-500 rounded-lg text-zinc-300"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#18181B] border border-zinc-800 hover:border-red-500 rounded-lg text-zinc-300 whitespace-nowrap"
           >
             <Lock className="w-3.5 h-3.5 text-red-400" />
             <span className="hidden xl:inline">Bloquear</span>

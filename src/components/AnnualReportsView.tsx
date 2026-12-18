@@ -191,7 +191,7 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Receita Acumulada 12M</span>
+            <span>Faturamento Anual Bruto (12M)</span>
             <TrendingUp className="w-4 h-4 text-emerald-400" />
           </div>
           <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
@@ -207,7 +207,7 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
 
         <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Despesas Totais 12M</span>
+            <span>Despesas Fixas &amp; Variáveis (12M)</span>
             <Wallet className="w-4 h-4 text-red-400" />
           </div>
           <p className="font-mono tabular-nums text-2xl font-bold text-red-500 mt-2">
@@ -221,7 +221,7 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
 
         <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Resultado Líquido 12M</span>
+            <span>Faturamento Líquido (12M)</span>
             <span className="font-mono text-emerald-400 font-semibold">
               {formatPercent(annualTotals.marginPct)} margem
             </span>
@@ -251,6 +251,81 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
             Custo fixo/h: <span className="font-mono text-zinc-300">{formatCurrencyBRL(annualTotals.fixedCostPerHour)}</span> · Lucro/h:{' '}
             <span className="font-mono text-emerald-400">{formatCurrencyBRL(annualTotals.profitPerHour)}</span>
           </p>
+        </div>
+      </section>
+
+      {/* Minimalist & Ludic Strip: Bruto vs Líquido & Fixas vs Variáveis */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-white">Equilíbrio Bruto vs. Resultado Líquido (12M)</span>
+            <span className="font-mono tabular-nums text-amber-400 font-bold">
+              Retenção {formatPercent(annualTotals.revenue > 0 ? Math.max(0, (annualTotals.netProfit / annualTotals.revenue) * 100) : 0)}
+            </span>
+          </div>
+          <div className="h-3 w-full bg-[#18181B] border border-zinc-800 rounded-full overflow-hidden flex">
+            <div
+              className="h-full bg-emerald-500 transition-all"
+              style={{
+                width: `${
+                  annualTotals.revenue > 0
+                    ? Math.max(4, Math.min(100, (Math.max(0, annualTotals.netProfit) / annualTotals.revenue) * 100))
+                    : 0
+                }%`,
+              }}
+              title="Resultado Líquido"
+            />
+            <div
+              className="h-full bg-red-600/80 transition-all"
+              style={{
+                width: `${
+                  annualTotals.revenue > 0
+                    ? Math.max(0, Math.min(100, (annualTotals.expenses / annualTotals.revenue) * 100))
+                    : 0
+                }%`,
+              }}
+              title="Despesas Operacionais"
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-zinc-400 font-mono tabular-nums">
+            <span>Líquido: {formatCurrencyBRL(annualTotals.netProfit)}</span>
+            <span>Despesas: {formatCurrencyBRL(annualTotals.expenses)}</span>
+          </div>
+        </div>
+
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-white">Peso Fixas vs. Variáveis nas Saídas Anuais</span>
+            <span className="font-mono tabular-nums text-zinc-300">
+              {annualTotals.expenses > 0
+                ? `${Math.round((annualTotals.fixed / annualTotals.expenses) * 100)}% fixo`
+                : '0% fixo'}
+            </span>
+          </div>
+          <div className="h-3 w-full bg-[#18181B] border border-zinc-800 rounded-full overflow-hidden flex">
+            <div
+              className="h-full bg-red-600 transition-all"
+              style={{
+                width: `${
+                  annualTotals.expenses > 0 ? Math.min(100, (annualTotals.fixed / annualTotals.expenses) * 100) : 0
+                }%`,
+              }}
+              title="Despesas Fixas"
+            />
+            <div
+              className="h-full bg-amber-400 transition-all"
+              style={{
+                width: `${
+                  annualTotals.expenses > 0 ? Math.min(100, (annualTotals.variable / annualTotals.expenses) * 100) : 0
+                }%`,
+              }}
+              title="Despesas Variáveis"
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-zinc-400 font-mono tabular-nums">
+            <span>Fixas: {formatCurrencyBRL(annualTotals.fixed)}</span>
+            <span>Variáveis: {formatCurrencyBRL(annualTotals.variable)}</span>
+          </div>
         </div>
       </section>
 

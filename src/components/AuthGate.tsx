@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   FileText,
+  KeyRound,
   Lock,
   MessageCircle,
   Palette,
@@ -23,10 +24,26 @@ import {
   formatCurrencyBRL,
   formatPercent,
 } from '../lib/financeEngine';
-import { MAX_BOUTIQUE_SELLERS, ThemeVariant } from '../types/finance';
+import {
+  fetchWorkspaceAuthStatus,
+  loginWorkspaceAccount,
+  registerWorkspaceStaff,
+  verifyWorkspaceMfa,
+  WorkspaceAuthStatusResponse,
+  WorkspacePublicSession,
+  WorkspacePublicUser,
+} from '../lib/workspaceAuthClient';
+import { MASTER_ACCOUNT_EMAIL, SECONDARY_MASTER_EMAIL } from '../lib/rbac';
+import { MAX_BOUTIQUE_SELLERS, ThemeVariant, UserRoleMode } from '../types/finance';
+
+export interface WorkspaceAuthSuccessPayload {
+  session: WorkspacePublicSession;
+  user: WorkspacePublicUser;
+}
 
 interface AuthGateProps {
   onSignIn: () => Promise<void>;
+  onWorkspaceAuthenticated: (payload: WorkspaceAuthSuccessPayload) => Promise<void> | void;
   loading: boolean;
   error: string | null;
 }
@@ -88,10 +105,34 @@ const SHOWCASE_MODULES: Record<
   },
 };
 
-export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
+export function AuthGate({ onSignIn, onWorkspaceAuthenticated, loading, error }: AuthGateProps) {
   const [landingTheme, setLandingTheme] = useState<ThemeVariant>('branco_ouro_rubi');
   const [activeShowcase, setActiveShowcase] = useState<ShowcaseKey>('clientes');
   const [heroImgError, setHeroImgError] = useState(false);
+
+  // Independent workspace auth state
+  const [authStatus, setAuthStatus] = useState<WorkspaceAuthStatusResponse | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [authModeTab, setAuthModeTab] = useState<'login' | 'register'>('login');
+
+  // Staff self-registration state (only roles below Master)
+  const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regRole, setRegRole] = useState<Exclude<UserRoleMode, 'dono_gestor'>>('vendedora');
+  const [regWhatsapp, setRegWhatsapp] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regPin, setRegPin] = useState('');
+  const [regSuccessMsg, setRegSuccessMsg] = useState<string | null>(null);
+
+  // Login + MFA state
+  const [loginEmail, setLoginEmail] = useState(MASTER_ACCOUNT_EMAIL);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
+  const [mfaUserHint, setMfaUserHint] = useState<WorkspacePublicUser | null>(null);
+  const [mfaPin, setMfaPin] = useState('');
 
   // Simulador interativo de precificação para loja de roupas
   const [simPieceCost, setSimPieceCost] = useState(145);
@@ -101,6 +142,113 @@ export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
   const [simCommissionPct, setSimCommissionPct] = useState(4);
   const [simCardAndTaxPct, setSimCardAndTaxPct] = useState(9.2);
   const [simDesiredMarginPct, setSimDesiredMarginPct] = useState(32);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchWorkspaceAuthStatus()
+      .then((res) => {
+        if (cancelled) return;
+        setAuthStatus(res);
+        if (res.defaultOwnerEmail) {
+          setLoginEmail(res.defaultOwnerEmail);
+        }
+      })
+      .catch(() => {
+        // Server unavailable or offline; keep standard login UI ready
+      })
+      .finally(() => {
+        if (!cancelled) setStatusLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleStaffRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setRegSuccessMsg(null);
+    const cleanEmail = regEmail.trim().toLowerCase();
+    if (cleanEmail === MASTER_ACCOUNT_EMAIL || cleanEmail === SECONDARY_MASTER_EMAIL) {
+      setLocalError(
+        `A Conta Mestre (${MASTER_ACCOUNT_EMAIL}) é fixa e não pode ser recadastrada ou alterada. Utilize apenas o login.`
+      );
+      return;
+    }
+    if (regPassword.length < 6) {
+      setLocalError('Defina uma senha com pelo menos 6 caracteres.');
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      setLocalError('As senhas digitadas não coincidem.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await registerWorkspaceStaff({
+        name: regName.trim(),
+        email: cleanEmail,
+        password: regPassword,
+        role: regRole,
+        whatsapp: regWhatsapp.trim(),
+        pin: regPin.trim() || undefined,
+      });
+      setRegSuccessMsg(
+        `${res.message} Conta registrada para ${res.staff.name} (${res.staff.email}) como ${res.staff.role}.`
+      );
+      setRegName('');
+      setRegEmail('');
+      setRegWhatsapp('');
+      setRegPassword('');
+      setRegConfirmPassword('');
+      setRegPin('');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Erro ao solicitar cadastro de equipe.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setAuthBusy(true);
+    try {
+      const res = await loginWorkspaceAccount({
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
+      if (res.mfaRequired) {
+        setMfaChallengeToken(res.challengeToken);
+        setMfaUserHint(res.user);
+        setMfaPin('');
+      } else {
+        await onWorkspaceAuthenticated({ session: res.session, user: res.user });
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Falha na autenticação da loja.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleMfaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallengeToken) return;
+    setLocalError(null);
+    setAuthBusy(true);
+    try {
+      const res = await verifyWorkspaceMfa({
+        challengeToken: mfaChallengeToken,
+        pin: mfaPin.trim(),
+      });
+      await onWorkspaceAuthenticated({ session: res.session, user: res.user });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'PIN de verificação inválido.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const isLight = landingTheme === 'branco_ouro_rubi';
 
@@ -327,7 +475,7 @@ export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
               </div>
             </div>
 
-            {/* Right Column: Master / Approved Seller Login Gate */}
+            {/* Right Column: Independent Store Login / Setup / MFA + Optional Cloud Sync */}
             <div className="lg:col-span-6" id="acesso-boutique">
               <div
                 className={`rounded-2xl border p-6 shadow-xl space-y-5 ${
@@ -340,63 +488,378 @@ export function AuthGate({ onSignIn, loading, error }: AuthGateProps) {
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-red-600">
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Portal Autenticado Toque Final Boutique</span>
+                      <span>Acesso Independente · Toque Final Boutique</span>
                     </div>
                     <h2
                       className={`font-display text-lg font-bold mt-1 ${
                         isLight ? 'text-zinc-950' : 'text-white'
                       }`}
                     >
-                      Acesso seguro ao painel
+                      {mfaChallengeToken
+                        ? 'Verificação em 2 Etapas (PIN / MFA)'
+                        : authModeTab === 'register'
+                          ? 'Cadastrar Acesso de Equipe'
+                          : 'Entrar no Painel da Boutique'}
                     </h2>
                     <p className={`text-xs mt-0.5 ${isLight ? 'text-zinc-600' : 'text-zinc-400'}`}>
-                      Entre com a conta Google verificada do proprietário. O acesso de funcionárias será liberado após a implantação do espaço de trabalho seguro.
+                      {mfaChallengeToken
+                        ? `Confirme o PIN de segurança de ${mfaUserHint?.name || 'sua conta'} para liberar a sessão.`
+                        : authModeTab === 'register'
+                          ? `Solicitação para Vendedora, Gerente ou Caixa (máx. ${authStatus?.maxStaff ?? MAX_BOUTIQUE_SELLERS}). Liberação exclusiva da Conta Mestre.`
+                          : `Conta Mestre fixa (${MASTER_ACCOUNT_EMAIL}) e acessos liberados de Gerente, Vendedoras e Caixa.`}
                     </p>
                   </div>
                   <UserCheck className="w-6 h-6 text-[#D4AF37] shrink-0" />
                 </div>
 
-                {error && (
-                  <div className="p-3 bg-red-950/90 border border-red-700 rounded-xl flex items-start gap-2.5 text-xs text-red-100">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
-                    <span>{error}</span>
+                {!mfaChallengeToken && !statusLoading && (
+                  <div
+                    className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl border ${
+                      isLight ? 'bg-[#FAF9F6] border-[#E6DFC8]' : 'bg-[#18181B] border-zinc-800'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModeTab('login');
+                        setLocalError(null);
+                      }}
+                      className={`py-2 px-3 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        authModeTab === 'login'
+                          ? 'bg-red-600 text-white'
+                          : isLight
+                            ? 'text-zinc-700 hover:bg-white'
+                            : 'text-zinc-300 hover:bg-zinc-900'
+                      }`}
+                    >
+                      Entrar na Loja
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthModeTab('register');
+                        setLocalError(null);
+                      }}
+                      className={`py-2 px-3 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        authModeTab === 'register'
+                          ? 'bg-red-600 text-white'
+                          : isLight
+                            ? 'text-zinc-700 hover:bg-white'
+                            : 'text-zinc-300 hover:bg-zinc-900'
+                      }`}
+                    >
+                      Cadastrar Funcionária
+                    </button>
                   </div>
                 )}
 
-                <div className={`rounded-xl border px-3 py-3 text-xs ${isLight ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-amber-700/60 bg-amber-950/30 text-amber-100'}`}>
-                  Senhas e PINs armazenados no navegador não são uma forma segura de autenticação. O login local foi desativado; a autorização é verificada no servidor.
-                </div>
+                {(error || localError) && (
+                  <div className="p-3 bg-red-950/90 border border-red-700 rounded-xl flex items-start gap-2.5 text-xs text-red-100">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                    <span>{localError || error}</span>
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  onClick={onSignIn}
-                  disabled={loading}
-                  className={`w-full inline-flex items-center justify-center gap-2.5 px-5 py-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
-                    isLight
-                      ? 'bg-[#FAF9F6] text-zinc-900 border-zinc-300 hover:border-amber-500'
-                      : 'bg-[#18181B] text-zinc-100 border-zinc-700 hover:border-amber-400'
-                  }`}
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                    />
-                  </svg>
-                  <span>{loading ? 'Conectando...' : 'Entrar com Google verificado'}</span>
-                </button>
+                {regSuccessMsg && authModeTab === 'register' && (
+                  <div className="p-3 bg-emerald-950/90 border border-emerald-700 rounded-xl flex items-start gap-2.5 text-xs text-emerald-100">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                    <div className="space-y-1.5">
+                      <p>{regSuccessMsg}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthModeTab('login');
+                          setLocalError(null);
+                        }}
+                        className="underline font-semibold text-emerald-300 cursor-pointer"
+                      >
+                        Ir para tela de login
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {statusLoading ? (
+                  <div className={`py-8 text-center text-xs ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                    Verificando segurança do servidor da loja...
+                  </div>
+                ) : mfaChallengeToken ? (
+                  <form onSubmit={handleMfaSubmit} className="space-y-4">
+                    <div>
+                      <label className={`block text-xs font-semibold mb-1.5 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                        PIN de Segurança / MFA (4 a 16 caracteres)
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-amber-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="password"
+                          required
+                          autoFocus
+                          maxLength={16}
+                          value={mfaPin}
+                          onChange={(e) => setMfaPin(e.target.value)}
+                          placeholder="Digite seu PIN de acesso"
+                          className={`w-full pl-9 pr-3 py-2.5 text-sm font-mono rounded-xl border ${
+                            isLight
+                              ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950'
+                              : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMfaChallengeToken(null);
+                          setMfaUserHint(null);
+                          setMfaPin('');
+                          setLocalError(null);
+                        }}
+                        className={`px-4 py-2.5 text-xs font-semibold rounded-xl border whitespace-nowrap ${
+                          isLight
+                            ? 'bg-white border-zinc-300 text-zinc-700'
+                            : 'bg-[#18181B] border-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        Voltar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={authBusy}
+                        className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>{authBusy ? 'Validando PIN...' : 'Confirmar e Entrar'}</span>
+                      </button>
+                    </div>
+                  </form>
+                ) : authModeTab === 'register' ? (
+                  <form onSubmit={handleStaffRegisterSubmit} className="space-y-3 text-xs">
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] ${
+                        isLight
+                          ? 'bg-amber-50 border-amber-300 text-amber-950'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      A Conta Mestre (<strong>{MASTER_ACCOUNT_EMAIL}</strong>) é fixa e não pode ser recadastrada. Este formulário cria conta apenas para equipe abaixo, ficando pendente até liberação da Conta Mestre.
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          Nome Completo *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={regName}
+                          onChange={(e) => setRegName(e.target.value)}
+                          placeholder="Ex: Amanda Ribeiro"
+                          className={`w-full px-3 py-2 rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          Função na Loja *
+                        </label>
+                        <select
+                          value={regRole}
+                          onChange={(e) =>
+                            setRegRole(e.target.value as Exclude<UserRoleMode, 'dono_gestor'>)
+                          }
+                          className={`w-full px-3 py-2 rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        >
+                          <option value="vendedora">Vendedora (PDV, Clientes, Crediário)</option>
+                          <option value="gerente">Gerente (Estoque, Compras, Equipe)</option>
+                          <option value="caixa">Caixa (PDV, Recebimentos, Turno)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          E-mail da Colaboradora *
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={regEmail}
+                          onChange={(e) => setRegEmail(e.target.value)}
+                          placeholder="vendedora@toquefinal.com"
+                          className={`w-full px-3 py-2 rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          WhatsApp
+                        </label>
+                        <input
+                          type="text"
+                          value={regWhatsapp}
+                          onChange={(e) => setRegWhatsapp(e.target.value)}
+                          placeholder="(11) 99999-9999"
+                          className={`w-full px-3 py-2 rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          Senha (mín. 6) *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className={`w-full px-3 py-2 rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          Confirmar Senha *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          value={regConfirmPassword}
+                          onChange={(e) => setRegConfirmPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className={`w-full px-3 py-2 rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                          PIN Opcional (4–16)
+                        </label>
+                        <input
+                          type="password"
+                          maxLength={16}
+                          value={regPin}
+                          onChange={(e) => setRegPin(e.target.value)}
+                          placeholder="Opcional"
+                          className={`w-full px-3 py-2 font-mono rounded-lg border ${
+                            isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Users className="w-4 h-4" />
+                      <span>{authBusy ? 'Enviando Solicitação...' : 'Solicitar Cadastro de Acesso'}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleLoginSubmit} className="space-y-3.5 text-xs">
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] ${
+                        isLight
+                          ? 'bg-[#FAF9F6] border-[#E6DFC8] text-zinc-700'
+                          : 'bg-[#18181B] border-zinc-800 text-zinc-300'
+                      }`}
+                    >
+                      Conta Mestre protegida: <strong>{MASTER_ACCOUNT_EMAIL}</strong> (e-mail, senha e PIN fixos). Colaboradoras cadastradas entram após liberação.
+                    </div>
+                    <div>
+                      <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                        E-mail de Acesso (Conta Mestre, Gerente, Vendedora ou Caixa)
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        placeholder={MASTER_ACCOUNT_EMAIL}
+                        className={`w-full px-3.5 py-2.5 text-sm rounded-xl border ${
+                          isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block font-semibold mb-1 ${isLight ? 'text-zinc-700' : 'text-zinc-300'}`}>
+                        Senha Individual
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="Sua senha configurada"
+                        className={`w-full px-3.5 py-2.5 text-sm rounded-xl border ${
+                          isLight ? 'bg-[#FAF9F6] border-zinc-300 text-zinc-950' : 'bg-[#18181B] border-zinc-700 text-white'
+                        }`}
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>{authBusy ? 'Autenticando...' : 'Entrar na Loja'}</span>
+                    </button>
+                  </form>
+                )}
+
+                <div className={`pt-3 border-t space-y-2.5 ${isLight ? 'border-zinc-200' : 'border-zinc-800'}`}>
+                  <p className={`text-[11px] ${isLight ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                    Opcional — sincronização com conta Google verificada:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onSignIn}
+                    disabled={loading || authBusy}
+                    className={`w-full inline-flex items-center justify-center gap-2.5 px-5 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap ${
+                      isLight
+                        ? 'bg-[#FAF9F6] text-zinc-900 border-zinc-300 hover:border-amber-500'
+                        : 'bg-[#18181B] text-zinc-100 border-zinc-700 hover:border-amber-400'
+                    }`}
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                      />
+                    </svg>
+                    <span>{loading ? 'Conectando...' : 'Entrar com Google verificado'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>

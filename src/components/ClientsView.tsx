@@ -7,6 +7,8 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Gift,
+  LayoutGrid,
   Mail,
   MessageCircle,
   PackageCheck,
@@ -14,6 +16,7 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  Table2,
   Trash2,
   UserPlus,
   X,
@@ -22,6 +25,10 @@ import {
   BoutiqueAppointment,
   BoutiqueClient,
   BoutiqueConsignment,
+  BoutiqueLegalTerm,
+  BoutiqueLookbookItem,
+  BoutiqueProduct,
+  BoutiqueQuote,
   ClientMeasurementEntry,
   ClientRecordType,
   ClientRegistrationRecord,
@@ -31,9 +38,15 @@ import {
   ClientSummary,
   FinancialTransaction,
   FitPreference,
+  GiftCardRecord,
   InstallmentComputed,
   PromissoryNote,
+  SaleReturnExchange,
+  SaleTransactionRecord,
+  StockReservation,
+  StoreCreditEntry,
   WhatsappDispatchLog,
+  WishlistItem,
 } from '../types/finance';
 import {
   buildWhatsappLink,
@@ -42,6 +55,7 @@ import {
   formatWhatsappDisplay,
   todayISO,
 } from '../lib/financeEngine';
+import { maskSensitiveDocument, maskSensitivePhone } from '../lib/rbac';
 import { SCORE_TIER_META } from '../lib/clientScoreEngine';
 import { formatBrazilianTaxId, validateBrazilianTaxId } from '../lib/brazilianTaxId';
 import { UnifiedClientDossierModal } from './UnifiedClientDossierModal';
@@ -55,11 +69,22 @@ interface ClientsViewProps {
   appointments: BoutiqueAppointment[];
   consignments?: BoutiqueConsignment[];
   transactions?: FinancialTransaction[];
+  saleRecords?: SaleTransactionRecord[];
+  salesReturns?: SaleReturnExchange[];
+  quotes?: BoutiqueQuote[];
+  legalTerms?: BoutiqueLegalTerm[];
+  lookbooks?: BoutiqueLookbookItem[];
+  stockReservations?: StockReservation[];
   whatsappLogs?: WhatsappDispatchLog[];
+  products?: BoutiqueProduct[];
+  storeCredits?: StoreCreditEntry[];
+  giftCards?: GiftCardRecord[];
+  wishlistItems?: WishlistItem[];
   sellersList?: string[];
   clientSummaries: ClientSummary[];
   clientScores?: Map<string, ClientScoreSummary>;
   canDeleteCriticalRecords?: boolean;
+  canViewSensitiveClientPii?: boolean;
   onCreateClient: (input: Omit<BoutiqueClient, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateClient: (
     clientId: string,
@@ -87,8 +112,44 @@ interface ClientsViewProps {
     nextFollowUpDate: string;
   }) => Promise<void>;
   onDeleteRecord: (recordId: string) => Promise<void>;
+  onAddStoreCredit?: (input: {
+    clientId: string;
+    clientName: string;
+    type: 'credito' | 'debito';
+    amountBRL: number;
+    originRef: string;
+    notes: string;
+  }) => Promise<void>;
+  onIssueGiftCard?: (input: {
+    code: string;
+    initialAmountBRL: number;
+    recipientName: string;
+    purchaserName: string;
+    expiresAt: string;
+  }) => Promise<void>;
+  onCreateWishlistItem?: (input: {
+    clientId: string;
+    clientName: string;
+    clientWhatsapp: string;
+    desiredBrand: string;
+    desiredDescription: string;
+    desiredSize: string;
+    desiredColor: string;
+  }) => Promise<void>;
+  onMarkWishlistNotified?: (wishlistId: string) => Promise<void>;
+  onUpdateClientLgpd?: (
+    client: BoutiqueClient,
+    patch: {
+      lgpdOptInWhatsapp: boolean;
+      lgpdOptInEmail: boolean;
+      lgpdConsentDate?: string;
+      lgpdRetentionUntil?: string;
+      anonymize?: boolean;
+    }
+  ) => Promise<void>;
   onOpenNewNoteForClient: (client: BoutiqueClient) => void;
   onOpenConsignmentsForClient?: (client: BoutiqueClient) => void;
+  onOpenAppointmentsForClient?: (client: BoutiqueClient) => void;
   onOpenExcelImport: () => void;
 }
 
@@ -135,6 +196,35 @@ type QuickClientFilter =
   | 'incompletos_duplicados'
   | 'vips';
 
+type RfmSegment = 'todos' | 'vip_frequente' | 'recorrente' | 'nova' | 'em_risco';
+
+function computeClientRfmSegment(params: {
+  latestPurchaseDate?: string;
+  purchaseCount: number;
+  totalPurchased: number;
+  maxDaysOverdue: number;
+}): Exclude<RfmSegment, 'todos'> {
+  if (params.maxDaysOverdue > 15) return 'em_risco';
+  const daysSince = params.latestPurchaseDate
+    ? Math.floor((Date.now() - Date.parse(params.latestPurchaseDate)) / 86_400_000)
+    : 999;
+  if (params.purchaseCount >= 3 || (params.totalPurchased >= 3000 && daysSince <= 90)) {
+    return 'vip_frequente';
+  }
+  if (params.purchaseCount >= 2 || (params.totalPurchased > 0 && daysSince <= 120)) {
+    return 'recorrente';
+  }
+  if (daysSince > 150 && params.purchaseCount > 0) return 'em_risco';
+  return 'nova';
+}
+
+const RFM_LABELS: Record<Exclude<RfmSegment, 'todos'>, string> = {
+  vip_frequente: 'VIP Frequente',
+  recorrente: 'Recorrente',
+  nova: 'Nova / Prospect',
+  em_risco: 'Em Risco / Reativar',
+};
+
 export function ClientsView({
   businessName = 'Toque Final Boutique',
   clients,
@@ -144,27 +234,52 @@ export function ClientsView({
   appointments,
   consignments = [],
   transactions = [],
+  saleRecords = [],
+  salesReturns = [],
+  quotes = [],
+  legalTerms = [],
+  lookbooks = [],
+  stockReservations = [],
   whatsappLogs = [],
+  products = [],
+  storeCredits = [],
+  giftCards = [],
+  wishlistItems = [],
   sellersList,
   clientSummaries,
   clientScores,
   canDeleteCriticalRecords = false,
+  canViewSensitiveClientPii = true,
   onCreateClient,
   onUpdateClient,
   onSaveClientMeasurements,
   onDeleteClient,
   onCreateRecord,
   onDeleteRecord,
+  onAddStoreCredit,
+  onIssueGiftCard,
+  onCreateWishlistItem,
+  onMarkWishlistNotified,
+  onUpdateClientLgpd,
   onOpenNewNoteForClient,
   onOpenConsignmentsForClient,
+  onOpenAppointmentsForClient,
   onOpenExcelImport,
 }: ClientsViewProps) {
-  const [subTab, setSubTab] = useState<'cadastro' | 'fichas'>('cadastro');
+  const [subTab, setSubTab] = useState<'cadastro' | 'fichas' | 'fidelidade'>('cadastro');
+  const [displayMode, setDisplayMode] = useState<'vitrine' | 'tabela'>('vitrine');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'todos' | ClientStatus>('todos');
   const [scoreFilter, setScoreFilter] = useState<'todos' | ClientScoreTier>('todos');
+  const [rfmFilter, setRfmFilter] = useState<RfmSegment>('todos');
+  const [sizeBrandFilter, setSizeBrandFilter] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickClientFilter>('todos');
   const [confirmDeleteClientId, setConfirmDeleteClientId] = useState<string | null>(null);
+  const [gcCode, setGcCode] = useState(() => `GIFT-${String(Date.now()).slice(-4)}`);
+  const [gcAmount, setGcAmount] = useState('300');
+  const [gcRecipient, setGcRecipient] = useState('');
+  const [gcPurchaser, setGcPurchaser] = useState('');
+  const [gcExpires, setGcExpires] = useState('');
 
   // Client Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -185,8 +300,15 @@ export function ClientsView({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Dossier Modal
+  // Dossier Modal (live synced with updated client profile)
   const [dossierClient, setDossierClient] = useState<BoutiqueClient | null>(null);
+  const activeDossierClient = useMemo(
+    () =>
+      dossierClient
+        ? clients.find((c) => c.id === dossierClient.id) || dossierClient
+        : null,
+    [clients, dossierClient]
+  );
 
   // New Registration Record Form
   const [recClientId, setRecClientId] = useState('');
@@ -256,23 +378,44 @@ export function ClientsView({
       const sc = clientScores?.get(nameKey);
       const dupReasons = duplicateDetection.reasonsByClientId.get(client.id) ?? [];
 
-      // Purchases from Notes + Direct Revenue Transactions
+      // Purchases from PDV Sales + Notes (deduped) + Direct Revenue Transactions (deduped)
+      const clientSaleList = saleRecords.filter(
+        (s) =>
+          s.status !== 'cancelada' &&
+          (s.clientId === client.id || s.clientName.trim().toLowerCase() === nameKey)
+      );
+      const linkedNoteIds = new Set(
+        clientSaleList.map((s) => s.noteId).filter((id): id is string => Boolean(id))
+      );
+      const linkedSaleCodes = new Set(clientSaleList.map((s) => s.saleCode));
+
       const clientNotes = notes.filter(
         (n) => n.status !== 'cancelada' && n.clientName.trim().toLowerCase() === nameKey
       );
-      const directTx = transactions.filter(
-        (t) =>
-          t.type === 'receita' &&
-          !t.installmentId &&
-          t.counterparty.trim().toLowerCase() === nameKey
-      );
+      const directTx = transactions.filter((t) => {
+        if (t.type !== 'receita' || t.installmentId) return false;
+        if (t.counterparty.trim().toLowerCase() !== nameKey) return false;
+        for (const code of linkedSaleCodes) {
+          if (t.description.includes(code)) return false;
+        }
+        return true;
+      });
 
       const purchaseEntries = [
-        ...clientNotes.map((n) => ({
-          date: n.openingDate,
-          amount: n.totalAmount,
-          label: n.notes || `Promissória ${n.installmentsCount}x`,
+        ...clientSaleList.map((s) => ({
+          date: s.saleDate,
+          amount: s.finalTotalBRL,
+          label:
+            s.items.map((it) => `${it.quantity}x ${it.name}`).join(', ') ||
+            `Venda PDV ${s.saleCode}`,
         })),
+        ...clientNotes
+          .filter((n) => !linkedNoteIds.has(n.id))
+          .map((n) => ({
+            date: n.openingDate,
+            amount: n.totalAmount,
+            label: n.notes || `Promissória ${n.installmentsCount}x`,
+          })),
         ...directTx.map((t) => ({
           date: t.paidDate || t.dueDate,
           amount: t.amount,
@@ -314,11 +457,45 @@ export function ClientsView({
         (con) => con.status === 'atrasado' || con.returnDueDate < today
       );
 
+      const clientCreditEntries = storeCredits.filter(
+        (sc) => sc.clientId === client.id || sc.clientName.trim().toLowerCase() === nameKey
+      );
+      const storeCreditBalance =
+        clientCreditEntries.length > 0
+          ? Math.max(
+              0,
+              clientCreditEntries.reduce(
+                (acc, entry) => acc + (entry.type === 'credito' ? entry.amountBRL : -entry.amountBRL),
+                0
+              )
+            )
+          : Math.max(0, client.storeCreditBalance || 0);
+
+      let birthdayDaysUntil: number | null = null;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(client.birthDate.trim())) {
+        const [, mm, dd] = client.birthDate.trim().split('-');
+        const now = new Date();
+        const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        let nextBday = new Date(now.getFullYear(), Number(mm) - 1, Number(dd));
+        if (nextBday.getTime() < todayMidnight.getTime()) {
+          nextBday = new Date(now.getFullYear() + 1, Number(mm) - 1, Number(dd));
+        }
+        birthdayDaysUntil = Math.round((nextBday.getTime() - todayMidnight.getTime()) / 86_400_000);
+      }
+
+      const rfmSegment = computeClientRfmSegment({
+        latestPurchaseDate: latestPurchase?.date,
+        purchaseCount: purchaseEntries.length,
+        totalPurchased,
+        maxDaysOverdue,
+      });
+
       return {
         client,
         comp,
         sum,
         sc,
+        rfmSegment,
         dupReasons,
         purchaseCount: purchaseEntries.length,
         totalPurchased,
@@ -331,17 +508,28 @@ export function ClientsView({
         activeConsignmentPieces,
         activeConsignmentValue,
         hasOverdueConsignment,
+        storeCreditBalance,
+        birthdayDaysUntil,
       };
     });
-  }, [clients, summaryByClientName, clientScores, duplicateDetection, notes, transactions, consignments]);
+  }, [clients, summaryByClientName, clientScores, duplicateDetection, saleRecords, notes, transactions, consignments, storeCredits]);
 
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const sb = sizeBrandFilter.trim().toLowerCase();
     return enrichedClients
       .filter((row) => {
-        const { client, comp, sc, dupReasons, openAmount, pendingNotesCount, activeConsignments } = row;
+        const { client, comp, sc, rfmSegment, dupReasons, openAmount, pendingNotesCount, activeConsignments } = row;
         if (statusFilter !== 'todos' && client.status !== statusFilter) return false;
         if (scoreFilter !== 'todos' && (!sc || sc.tier !== scoreFilter)) return false;
+        if (rfmFilter !== 'todos' && rfmSegment !== rfmFilter) return false;
+        if (
+          sb &&
+          !client.preferredSize.toLowerCase().includes(sb) &&
+          !client.preferredStyle.toLowerCase().includes(sb)
+        ) {
+          return false;
+        }
         if (quickFilter === 'nota_pendente' && openAmount <= 0 && pendingNotesCount === 0) return false;
         if (quickFilter === 'com_consignado' && activeConsignments.length === 0) return false;
         if (quickFilter === 'incompletos_duplicados' && comp.pct >= 80 && dupReasons.length === 0) {
@@ -352,14 +540,23 @@ export function ClientsView({
         return (
           client.name.toLowerCase().includes(q) ||
           client.recordCode.toLowerCase().includes(q) ||
-          client.cpfCnpj.toLowerCase().includes(q) ||
+          (canViewSensitiveClientPii && client.cpfCnpj.toLowerCase().includes(q)) ||
           client.preferredSize.toLowerCase().includes(q) ||
           client.preferredStyle.toLowerCase().includes(q) ||
-          client.whatsapp.toLowerCase().includes(q)
+          (canViewSensitiveClientPii && client.whatsapp.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => a.client.name.localeCompare(b.client.name, 'pt-BR'));
-  }, [enrichedClients, search, statusFilter, scoreFilter, quickFilter]);
+  }, [
+    enrichedClients,
+    search,
+    statusFilter,
+    scoreFilter,
+    rfmFilter,
+    sizeBrandFilter,
+    quickFilter,
+    canViewSensitiveClientPii,
+  ]);
 
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -439,9 +636,9 @@ export function ClientsView({
     const rows = filteredClients.map((r) => [
       `"${r.client.recordCode}"`,
       `"${r.client.name.replace(/"/g, '""')}"`,
-      `"${r.client.cpfCnpj}"`,
-      `"${r.client.whatsapp}"`,
-      `"${r.client.email}"`,
+      `"${canViewSensitiveClientPii ? r.client.cpfCnpj : maskSensitiveDocument(r.client.cpfCnpj, false)}"`,
+      `"${canViewSensitiveClientPii ? r.client.whatsapp : maskSensitivePhone(r.client.whatsapp, false)}"`,
+      `"${canViewSensitiveClientPii ? r.client.email : 'protegido'}"`,
       `"${CLIENT_STATUS_LABELS[r.client.status]}"`,
       String(r.sc?.score ?? 600),
       `"${r.latestPurchase ? formatDateBR(r.latestPurchase.date) : ''}"`,
@@ -600,6 +797,17 @@ export function ClientsView({
           >
             Ficha de Cadastro &amp; Histórico ({clientRecords.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('fidelidade')}
+            className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              subTab === 'fidelidade'
+                ? 'bg-red-600 text-white'
+                : 'bg-[#111114] text-zinc-300 border border-zinc-800 hover:border-zinc-700'
+            }`}
+          >
+            Fidelidade, Gift Cards &amp; Wishlist ({wishlistItems.length})
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -728,6 +936,24 @@ export function ClientsView({
           </div>
           {subTab === 'cadastro' && (
             <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={sizeBrandFilter}
+                onChange={(e) => setSizeBrandFilter(e.target.value)}
+                placeholder="Tam / Marca (ex: 38, Colcci)"
+                className="w-40 px-2.5 py-2 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-zinc-200 placeholder-zinc-500"
+              />
+              <select
+                value={rfmFilter}
+                onChange={(e) => setRfmFilter(e.target.value as RfmSegment)}
+                className="px-3 py-2 text-xs font-medium bg-[#18181B] border border-zinc-800 rounded-lg text-emerald-300"
+              >
+                <option value="todos">Segmento RFM: Todos</option>
+                <option value="vip_frequente">VIP Frequente</option>
+                <option value="recorrente">Recorrente</option>
+                <option value="nova">Nova / Prospect</option>
+                <option value="em_risco">Em Risco / Reativar</option>
+              </select>
               <select
                 value={scoreFilter}
                 onChange={(e) => setScoreFilter(e.target.value as 'todos' | ClientScoreTier)}
@@ -756,34 +982,297 @@ export function ClientsView({
         </div>
 
         {subTab === 'cadastro' && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-800/80">
-            {(
-              [
-                { id: 'todos', label: `Todos (${enrichedClients.length})` },
-                { id: 'nota_pendente', label: `Com Nota Pendente (${metrics.pendingNoteClients})` },
-                { id: 'com_consignado', label: `Com Consignado (${metrics.activeConsignmentClients})` },
-                { id: 'vips', label: `VIPs (${metrics.vipCount})` },
-                { id: 'incompletos_duplicados', label: `Incompletos / Duplicados` },
-              ] as { id: QuickClientFilter; label: string }[]
-            ).map((chip) => (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/80">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'todos', label: `Todos (${enrichedClients.length})` },
+                  { id: 'nota_pendente', label: `Com Nota Pendente (${metrics.pendingNoteClients})` },
+                  { id: 'com_consignado', label: `Com Consignado (${metrics.activeConsignmentClients})` },
+                  { id: 'vips', label: `VIPs (${metrics.vipCount})` },
+                  { id: 'incompletos_duplicados', label: `Incompletos / Duplicados` },
+                ] as { id: QuickClientFilter; label: string }[]
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setQuickFilter(chip.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    quickFilter === chip.id
+                      ? 'bg-red-600 text-white'
+                      : 'bg-[#18181B] text-zinc-400 hover:text-white border border-zinc-800'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Vitrine Cards vs Tabela Completa Toggle */}
+            <div className="inline-flex items-center gap-1 p-1 bg-[#18181B] border border-zinc-800 rounded-lg shrink-0">
               <button
-                key={chip.id}
                 type="button"
-                onClick={() => setQuickFilter(chip.id)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                  quickFilter === chip.id
-                    ? 'bg-red-600 text-white'
-                    : 'bg-[#18181B] text-zinc-400 hover:text-white border border-zinc-800'
+                onClick={() => setDisplayMode('vitrine')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
+                  displayMode === 'vitrine'
+                    ? 'bg-amber-400 text-black'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                {chip.label}
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Vitrine 360°
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setDisplayMode('tabela')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
+                  displayMode === 'tabela'
+                    ? 'bg-amber-400 text-black'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                Tabela
+              </button>
+            </div>
           </div>
         )}
       </div>
 
       {subTab === 'cadastro' ? (
+        displayMode === 'vitrine' ? (
+          filteredClients.length === 0 ? (
+            <div className="bg-[#111114] border border-zinc-800 rounded-xl p-10 text-center space-y-2">
+              <p className="text-sm font-medium text-zinc-300">Nenhum cliente encontrado.</p>
+              <p className="text-xs text-zinc-500">
+                Cadastre um novo cliente, ajuste os filtros ou importe sua base via planilha Excel.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredClients.map((row) => {
+                const {
+                  client,
+                  comp,
+                  sc,
+                  dupReasons,
+                  purchaseCount,
+                  totalPurchased,
+                  latestPurchase,
+                  pendingNotesCount,
+                  openAmount,
+                  overdueAmount,
+                  maxDaysOverdue,
+                  activeConsignments,
+                  activeConsignmentPieces,
+                  storeCreditBalance,
+                  birthdayDaysUntil,
+                } = row;
+                const tierMeta = sc ? SCORE_TIER_META[sc.tier] : null;
+                const words = client.name.trim().split(/\s+/).filter(Boolean);
+                const initials =
+                  words.length >= 2
+                    ? `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
+                    : client.name.slice(0, 2).toUpperCase() || 'TF';
+
+                return (
+                  <div
+                    key={client.id}
+                    className="bg-[#111114] border border-zinc-800 hover:border-amber-500/50 rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors"
+                  >
+                    {/* Card Header — Click opens Dossiê 360° */}
+                    <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setDossierClient(client)}
+                        className="flex items-center gap-3 min-w-0 text-left group"
+                      >
+                        <div
+                          className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 font-display font-bold text-sm ${
+                            client.status === 'vip' || (sc?.score ?? 0) >= 850
+                              ? 'bg-amber-500/15 border-amber-400 text-amber-300'
+                              : overdueAmount > 0
+                                ? 'bg-red-600/20 border-red-500 text-red-300'
+                                : 'bg-[#18181B] border-zinc-700 text-white'
+                          }`}
+                        >
+                          {initials}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-white group-hover:text-amber-300 transition-colors truncate">
+                              {client.name}
+                            </span>
+                            {client.status === 'vip' && (
+                              <span className="text-[10px] font-bold uppercase text-amber-400 shrink-0">
+                                ★ VIP
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-zinc-400 truncate">
+                            {client.recordCode} · {client.preferredSize || 'Único'} · {RFM_LABELS[row.rfmSegment]}
+                          </p>
+                          <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                            {canViewSensitiveClientPii
+                              ? formatWhatsappDisplay(client.whatsapp)
+                              : maskSensitivePhone(client.whatsapp, false)}
+                          </p>
+                        </div>
+                      </button>
+
+                      {birthdayDaysUntil !== null && birthdayDaysUntil <= 14 && (
+                        <span
+                          title={
+                            birthdayDaysUntil === 0
+                              ? 'Aniversário hoje!'
+                              : `Aniversário em ${birthdayDaysUntil} dia(s)`
+                          }
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 shrink-0"
+                        >
+                          <Gift className="w-3.5 h-3.5" />
+                          {birthdayDaysUntil === 0 ? 'Hoje!' : `${birthdayDaysUntil}d`}
+                        </span>
+                      )}
+                    </div>
+
+                    {dupReasons.length > 0 && (
+                      <div className="text-[11px] text-amber-400 font-semibold">
+                        {dupReasons.join(' · ')}
+                      </div>
+                    )}
+
+                    {/* Score + Completeness Bars */}
+                    <div className="grid grid-cols-2 gap-3 text-xs pt-1">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-zinc-400">
+                            {tierMeta ? sc?.tierLabel : 'Score'}
+                          </span>
+                          <span className={`font-mono font-bold tabular-nums ${tierMeta?.textClass || 'text-white'}`}>
+                            {sc ? `${sc.score}` : '—'}
+                          </span>
+                        </div>
+                        <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${tierMeta?.barClass || 'bg-zinc-500'}`}
+                            style={{ width: `${sc ? Math.min(100, Math.round(sc.score / 10)) : 0}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-zinc-400">Ficha completa</span>
+                          <span className="font-mono font-bold text-zinc-200 tabular-nums">{comp.pct}%</span>
+                        </div>
+                        <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              comp.pct >= 80
+                                ? 'bg-emerald-500'
+                                : comp.pct >= 50
+                                  ? 'bg-amber-500'
+                                  : 'bg-red-600'
+                            }`}
+                            style={{ width: `${comp.pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3 Unified Quick Metrics */}
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-zinc-800/80 text-[11px]">
+                      <div>
+                        <span className="text-zinc-500 block">Compras ({purchaseCount})</span>
+                        <span className="font-mono font-semibold text-white tabular-nums">
+                          {totalPurchased > 0 ? formatCurrencyBRL(totalPurchased) : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">Nota Aberta</span>
+                        <span
+                          className={`font-mono font-semibold tabular-nums ${
+                            overdueAmount > 0
+                              ? 'text-red-400'
+                              : openAmount > 0 || pendingNotesCount > 0
+                                ? 'text-amber-300'
+                                : 'text-emerald-400'
+                          }`}
+                        >
+                          {openAmount > 0
+                            ? `${formatCurrencyBRL(openAmount)}${maxDaysOverdue > 0 ? ` (${maxDaysOverdue}d)` : ''}`
+                            : 'Em dia'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">
+                          {activeConsignments.length > 0 ? 'Consignado' : 'Crédito Loja'}
+                        </span>
+                        <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                          {activeConsignments.length > 0
+                            ? `${activeConsignmentPieces} pç(s)`
+                            : storeCreditBalance > 0
+                              ? formatCurrencyBRL(storeCreditBalance)
+                              : '—'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {latestPurchase && (
+                      <p className="text-[11px] text-zinc-400 truncate">
+                        Última: {formatDateBR(latestPurchase.date)} · {latestPurchase.label}
+                      </p>
+                    )}
+
+                    {/* Unified Card Actions */}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setDossierClient(client)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        Abrir Ficha 360°
+                      </button>
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        {client.whatsapp && (
+                          <a
+                            href={buildWhatsappLink(
+                              client.whatsapp,
+                              `Olá, ${client.name}! Tudo bem? Aqui é da ${businessName}.`
+                            )}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="WhatsApp"
+                            className="p-1.5 text-emerald-400 hover:bg-zinc-800 rounded-lg"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          title="Emitir Nota Promissória"
+                          onClick={() => onOpenNewNoteForClient(client)}
+                          className="p-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 rounded-lg"
+                        >
+                          <FileText className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Editar Cliente"
+                          onClick={() => openEditClientModal(client)}
+                          className="p-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 rounded-lg"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : (
         <div className="bg-[#111114] border border-zinc-800 rounded-xl overflow-hidden">
           {filteredClients.length === 0 ? (
             <div className="p-10 text-center space-y-2">
@@ -830,16 +1319,27 @@ export function ClientsView({
                       <tr key={client.id} className="hover:bg-zinc-900/50 transition-colors">
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2">
-                            <span className="font-semibold text-white">{client.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDossierClient(client)}
+                              className="font-semibold text-white hover:text-amber-300 text-left transition-colors"
+                            >
+                              {client.name}
+                            </button>
                             {client.status === 'vip' && (
-                              <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              <span className="text-[10px] font-bold uppercase text-amber-300">
                                 VIP
                               </span>
                             )}
+                            <span className="text-[10px] text-zinc-400">
+                              · {RFM_LABELS[row.rfmSegment]}
+                            </span>
                           </div>
                           <div className="text-xs font-mono text-zinc-400">
                             {client.recordCode} · {client.preferredSize || 'Único'} ·{' '}
-                            {formatWhatsappDisplay(client.whatsapp)}
+                            {canViewSensitiveClientPii
+                              ? formatWhatsappDisplay(client.whatsapp)
+                              : maskSensitivePhone(client.whatsapp, false)}
                           </div>
                           {dupReasons.length > 0 && (
                             <div className="text-[11px] text-amber-400 font-semibold mt-0.5">
@@ -1036,6 +1536,218 @@ export function ClientsView({
               </table>
             </div>
           )}
+        </div>
+        )
+      ) : subTab === 'fidelidade' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 bg-[#111114] border border-amber-500/35 rounded-xl p-5 space-y-4">
+            <div>
+              <h3 className="font-display text-base font-bold text-white">
+                Emitir Gift Card / Vale-Presente
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Gere códigos promocionais ou vales-presente com saldo resgatável direto no PDV.
+              </p>
+            </div>
+            {onIssueGiftCard ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const amt = Number(gcAmount.replace(',', '.')) || 0;
+                  if (!gcCode.trim() || amt <= 0) return;
+                  await onIssueGiftCard({
+                    code: gcCode.trim().toUpperCase(),
+                    initialAmountBRL: amt,
+                    recipientName: gcRecipient.trim() || 'Presente Boutique',
+                    purchaserName: gcPurchaser.trim() || 'Balcão',
+                    expiresAt: gcExpires,
+                  });
+                  setGcCode(`GIFT-${String(Date.now()).slice(-4)}`);
+                  setGcRecipient('');
+                  setGcPurchaser('');
+                }}
+                className="space-y-3 text-xs"
+              >
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-zinc-400 block mb-1">Código *</label>
+                    <input
+                      type="text"
+                      required
+                      value={gcCode}
+                      onChange={(e) => setGcCode(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#18181B] border border-zinc-700 rounded-lg text-white font-mono uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-zinc-400 block mb-1">Valor (R$) *</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      required
+                      value={gcAmount}
+                      onChange={(e) => setGcAmount(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#18181B] border border-zinc-700 rounded-lg text-white font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-zinc-400 block mb-1">Para (Presenteada)</label>
+                    <input
+                      type="text"
+                      value={gcRecipient}
+                      onChange={(e) => setGcRecipient(e.target.value)}
+                      placeholder="Nome da cliente"
+                      className="w-full px-3 py-2 bg-[#18181B] border border-zinc-700 rounded-lg text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-zinc-400 block mb-1">Compradora / Validade</label>
+                    <input
+                      type="date"
+                      value={gcExpires}
+                      onChange={(e) => setGcExpires(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#18181B] border border-zinc-700 rounded-lg text-white font-mono"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg"
+                >
+                  Emitir Gift Card
+                </button>
+              </form>
+            ) : null}
+
+            <div className="space-y-2 pt-2 border-t border-zinc-800 max-h-56 overflow-y-auto">
+              {giftCards.map((g) => (
+                <div key={g.id} className="bg-[#18181B] border border-zinc-800 rounded-lg p-3 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-mono font-bold text-amber-300">{g.code}</div>
+                    <div className="text-zinc-400">{g.recipientName} · {g.status}</div>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <div className="font-bold text-emerald-400">{formatCurrencyBRL(g.balanceBRL)}</div>
+                    <div className="text-[10px] text-zinc-500">de {formatCurrencyBRL(g.initialAmountBRL)}</div>
+                  </div>
+                </div>
+              ))}
+              {giftCards.length === 0 && (
+                <p className="text-xs text-zinc-500">Nenhum gift card emitido ainda.</p>
+              )}
+            </div>
+
+            <div className="space-y-2 pt-3 border-t border-zinc-800">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-white">Créditos em Loja Ativos (Trocas)</span>
+                <span className="font-mono font-semibold text-emerald-400">
+                  {formatCurrencyBRL(
+                    storeCredits.reduce(
+                      (s, c) => s + (c.type === 'credito' ? c.amountBRL : -c.amountBRL),
+                      0
+                    )
+                  )}
+                </span>
+              </div>
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {Array.from(
+                  storeCredits.reduce((acc, c) => {
+                    const prev = acc.get(c.clientName) || 0;
+                    acc.set(c.clientName, prev + (c.type === 'credito' ? c.amountBRL : -c.amountBRL));
+                    return acc;
+                  }, new Map<string, number>())
+                )
+                  .filter(([, bal]) => bal > 0.01)
+                  .map(([cName, bal]) => (
+                    <div
+                      key={cName}
+                      className="bg-[#18181B] border border-zinc-800 rounded-lg px-3 py-2 flex items-center justify-between text-xs"
+                    >
+                      <span className="text-zinc-200 font-medium">{cName}</span>
+                      <span className="font-mono font-bold text-emerald-400">
+                        {formatCurrencyBRL(bal)}
+                      </span>
+                    </div>
+                  ))}
+                {storeCredits.length === 0 && (
+                  <p className="text-[11px] text-zinc-500">
+                    Nenhum crédito de troca lançado no momento.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 bg-[#111114] border border-zinc-800 rounded-xl p-5 space-y-4">
+            <div>
+              <h3 className="font-display text-base font-bold text-white">
+                Wishlist &amp; Alertas de Volta em Estoque ({wishlistItems.length})
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Cruzamento automático entre peças desejadas pelas clientes e disponibilidade atual no estoque.
+              </p>
+            </div>
+            <div className="space-y-2.5 max-h-96 overflow-y-auto">
+              {wishlistItems.map((w) => {
+                const matchedProd = products.find(
+                  (p) =>
+                    p.stockQty > 0 &&
+                    (w.productId === p.id ||
+                      (p.name.toLowerCase().includes(w.desiredDescription.toLowerCase()) &&
+                        (!w.desiredSize || p.size.toLowerCase().includes(w.desiredSize.toLowerCase()))))
+                );
+                const msg = `Olá, ${w.clientName.split(' ')[0]}! A peça "${w.desiredDescription}" (Tam ${w.desiredSize}) que você queria está disponível aqui na ${businessName}! Quer que eu separe para você?`;
+                return (
+                  <div key={w.id} className="bg-[#18181B] border border-zinc-800 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-semibold text-white">
+                        {w.clientName} · <span className="text-amber-300">{w.desiredDescription}</span>
+                      </div>
+                      <div className="text-zinc-400">
+                        Marca {w.desiredBrand || 'Qualquer'} · Tam {w.desiredSize || 'Único'} · Cor {w.desiredColor || 'Qualquer'}
+                      </div>
+                      {matchedProd && (
+                        <div className="text-emerald-400 font-semibold mt-0.5">
+                          Disponível em estoque: {matchedProd.name} ({matchedProd.stockQty} un.)
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {w.clientWhatsapp && matchedProd && (
+                        <a
+                          href={buildWhatsappLink(w.clientWhatsapp, msg)}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => onMarkWishlistNotified?.(w.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg whitespace-nowrap"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Avisar Reposição
+                        </a>
+                      )}
+                      {!w.notifiedOnRestock && onMarkWishlistNotified && (
+                        <button
+                          type="button"
+                          onClick={() => void onMarkWishlistNotified(w.id)}
+                          className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg"
+                        >
+                          Marcar Avisada
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {wishlistItems.length === 0 && (
+                <p className="text-xs text-zinc-500">
+                  Abra o Dossiê 360° de uma cliente para registrar peças na Lista de Desejos.
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1425,22 +2137,38 @@ export function ClientsView({
       )}
 
       {/* Modal Dossiê Unificado 360° da Cliente */}
-      {dossierClient && (
+      {activeDossierClient && (
         <UnifiedClientDossierModal
           businessName={businessName}
-          client={dossierClient}
-          clientScore={clientScores?.get(dossierClient.name.trim().toLowerCase())}
+          client={activeDossierClient}
+          clientScore={clientScores?.get(activeDossierClient.name.trim().toLowerCase())}
           records={clientRecords}
           notes={notes}
           installments={installments}
           appointments={appointments}
           consignments={consignments}
           transactions={transactions}
+          saleRecords={saleRecords}
+          salesReturns={salesReturns}
+          quotes={quotes}
+          legalTerms={legalTerms}
+          lookbooks={lookbooks}
+          stockReservations={stockReservations}
           whatsappLogs={whatsappLogs}
           sellersList={sellersList}
+          canViewSensitiveClientPii={canViewSensitiveClientPii}
+          storeCredits={storeCredits}
+          giftCards={giftCards}
+          wishlistItems={wishlistItems}
           onClose={() => setDossierClient(null)}
           onOpenNewNoteForClient={onOpenNewNoteForClient}
+          onOpenConsignmentsForClient={onOpenConsignmentsForClient}
+          onOpenAppointmentsForClient={onOpenAppointmentsForClient}
+          onQuickUpdateClient={onUpdateClient}
           onSaveMeasurements={onSaveClientMeasurements}
+          onAddStoreCredit={onAddStoreCredit}
+          onCreateWishlistItem={onCreateWishlistItem}
+          onUpdateClientLgpd={onUpdateClientLgpd}
         />
       )}
     </div>

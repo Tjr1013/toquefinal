@@ -20,8 +20,8 @@ export const VALIDATION_LIMITS = {
 export const MAX_BOUTIQUE_SELLERS = 5;
 
 export type ThemeVariant = 'obsidian_rubi_ouro' | 'branco_ouro_rubi';
-export type UserRoleMode = 'dono_gestor' | 'vendedora';
-export type SellerStaffRole = 'dono_gestor' | 'gerente' | 'vendedora';
+export type UserRoleMode = 'dono_gestor' | 'gerente' | 'vendedora' | 'caixa';
+export type SellerStaffRole = 'dono_gestor' | 'gerente' | 'vendedora' | 'caixa';
 export type SellerAccessStatus = 'pendente' | 'aprovado' | 'bloqueado';
 
 export type AuditActionType =
@@ -92,7 +92,8 @@ export interface OperatorSession {
   displayName: string;
   role: UserRoleMode;
   isMaster: boolean;
-  authMode: 'google_cloud';
+  authMode: 'google_cloud' | 'workspace_local';
+  sessionId?: string;
   sellerAccountId?: string;
   authenticatedAt: string;
 }
@@ -116,6 +117,7 @@ export type ActiveTab =
   | 'whatsapp'
   | 'import'
   | 'reports'
+  | 'backup_vault'
   | 'governance'
   | 'lookbook';
 
@@ -220,6 +222,15 @@ export interface BoutiqueClient {
   creditLimit: number;
   status: ClientStatus;
   notes: string;
+  lgpdOptInWhatsapp?: boolean;
+  lgpdOptInEmail?: boolean;
+  lgpdConsentDate?: string;
+  lgpdRetentionUntil?: string;
+  loyaltyPoints?: number;
+  storeCreditBalance?: number;
+  lastPurchaseDate?: string;
+  totalPurchasesCount?: number;
+  totalSpentBRL?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -330,6 +341,9 @@ export interface BoutiqueProduct {
   salePrice: number;
   stockQty: number;
   minStockQty: number;
+  variantGroupId?: string;
+  avgCostPrice?: number;
+  lastPurchaseDate?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1052,5 +1066,368 @@ export interface BoutiqueAuditIssue {
   affectedCount: number;
   affectedExamples: string[];
   targetTab: ActiveTab;
+}
+
+export type StockMovementType =
+  | 'compra'
+  | 'venda'
+  | 'troca'
+  | 'devolucao'
+  | 'avaria'
+  | 'ajuste'
+  | 'consignacao';
+
+export interface StockMovementEntry {
+  id: string;
+  ownerId: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  size: string;
+  color: string;
+  movementType: StockMovementType;
+  quantityDelta: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  unitCostBRL: number;
+  operatorName: string;
+  operatorEmail: string;
+  reason: string;
+  relatedRef?: string;
+  occurredAt: string;
+}
+
+export interface SupplierRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  cnpj: string;
+  contactName: string;
+  whatsapp: string;
+  email: string;
+  leadTimeDays: number;
+  qualityScore: number; // 1..5
+  paymentTerms: string;
+  brandsSupplied: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface PurchaseOrderLine {
+  productId: string;
+  sku: string;
+  productName: string;
+  size: string;
+  color: string;
+  orderedQty: number;
+  receivedQty: number;
+  unitCostBRL: number;
+}
+
+export interface PurchaseOrderReceipt {
+  id: string;
+  receivedAt: string;
+  operatorName: string;
+  freightAppliedBRL: number;
+  itemsReceived: { productId: string; qty: number; effectiveUnitCostBRL: number }[];
+  notes: string;
+}
+
+export type PurchaseOrderStatus =
+  | 'rascunho'
+  | 'enviado'
+  | 'recebido_parcial'
+  | 'recebido_total'
+  | 'cancelado';
+
+export interface PurchaseOrder {
+  id: string;
+  ownerId: string;
+  poCode: string;
+  supplierId: string;
+  supplierName: string;
+  orderDate: string;
+  expectedDeliveryDate: string;
+  status: PurchaseOrderStatus;
+  freightCostBRL: number;
+  extraCostsBRL: number;
+  subtotalCostBRL: number;
+  totalCostBRL: number;
+  lines: PurchaseOrderLine[];
+  receipts: PurchaseOrderReceipt[];
+  notes: string;
+}
+
+export type StockReservationStatus = 'ativa' | 'convertida' | 'expirada' | 'cancelada';
+
+export interface StockReservation {
+  id: string;
+  ownerId: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+  clientId: string;
+  clientName: string;
+  sellerName: string;
+  reservedAt: string;
+  expiresAt: string;
+  status: StockReservationStatus;
+  notes: string;
+}
+
+export interface ProductKitItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+}
+
+export interface ProductKit {
+  id: string;
+  ownerId: string;
+  kitSku: string;
+  name: string;
+  items: ProductKitItem[];
+  regularPriceTotal: number;
+  kitSalePrice: number;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface PhysicalCountItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  size: string;
+  color: string;
+  systemQty: number;
+  countedQty: number;
+  delta: number;
+  applied: boolean;
+}
+
+export interface PhysicalCountSession {
+  id: string;
+  ownerId: string;
+  countCode: string;
+  countDate: string;
+  operatorName: string;
+  blindMode: boolean;
+  status: 'em_andamento' | 'concluida';
+  items: PhysicalCountItem[];
+  totalDivergenceUnits: number;
+  notes: string;
+}
+
+export type SalePaymentMethod = 'avista' | 'pix' | 'cartao_debito' | 'cartao' | 'promissoria' | 'credito_loja' | 'gift_card';
+
+export interface SaleLineSnapshot {
+  productId: string;
+  sku: string;
+  name: string;
+  brand: string;
+  size: string;
+  color: string;
+  quantity: number;
+  unitPrice: number;
+  unitCost: number;
+}
+
+export interface SaleTransactionRecord {
+  id: string;
+  ownerId: string;
+  saleCode: string;
+  saleDate: string;
+  createdAt: string;
+  clientId: string;
+  clientName: string;
+  clientDocument: string;
+  clientPhone: string;
+  sellerName: string;
+  paymentMethod: SalePaymentMethod;
+  accountId: string;
+  noteId?: string;
+  shiftId?: string;
+  items: SaleLineSnapshot[];
+  subtotalBRL: number;
+  discountBRL: number;
+  storeCreditUsedBRL: number;
+  giftCardUsedBRL: number;
+  finalTotalBRL: number;
+  estimatedCostBRL: number;
+  estimatedFeesAndCommissionBRL: number;
+  estimatedNetProfitBRL: number;
+  status: 'concluida' | 'parcial_devolvida' | 'devolvida' | 'cancelada';
+  notes: string;
+}
+
+export interface ReturnedSaleItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  condition: 'revenda' | 'avaria';
+}
+
+export interface SaleReturnExchange {
+  id: string;
+  ownerId: string;
+  returnCode: string;
+  originalSaleId: string;
+  originalSaleCode: string;
+  clientId: string;
+  clientName: string;
+  sellerName: string;
+  type: 'troca' | 'devolucao';
+  resolution: 'credito_loja' | 'reembolso' | 'troca_peca';
+  returnedItems: ReturnedSaleItem[];
+  totalReturnedBRL: number;
+  commissionDeductedBRL: number;
+  operatorName: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface CashShiftMovement {
+  id: string;
+  type: 'suprimento' | 'sangria';
+  amountBRL: number;
+  reason: string;
+  operatorName: string;
+  occurredAt: string;
+}
+
+export interface CashRegisterShift {
+  id: string;
+  ownerId: string;
+  shiftCode: string;
+  operatorName: string;
+  openedAt: string;
+  closedAt: string;
+  status: 'aberto' | 'fechado';
+  openingFloatBRL: number;
+  movements: CashShiftMovement[];
+  expectedCashBRL: number;
+  expectedPixBRL: number;
+  expectedDebitBRL: number;
+  expectedCreditBRL: number;
+  countedCashBRL: number;
+  countedPixBRL: number;
+  countedDebitBRL: number;
+  countedCreditBRL: number;
+  divergenceTotalBRL: number;
+  notes: string;
+}
+
+export interface StoreCreditEntry {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  type: 'credito' | 'debito';
+  amountBRL: number;
+  originRef: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface GiftCardRecord {
+  id: string;
+  ownerId: string;
+  code: string;
+  initialAmountBRL: number;
+  balanceBRL: number;
+  recipientName: string;
+  purchaserName: string;
+  expiresAt: string;
+  status: 'ativo' | 'utilizado' | 'expirado';
+  createdAt: string;
+}
+
+export interface WishlistItem {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  clientWhatsapp: string;
+  productId?: string;
+  desiredBrand: string;
+  desiredDescription: string;
+  desiredSize: string;
+  desiredColor: string;
+  notifiedOnRestock: boolean;
+  createdAt: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  ownerId: string;
+  requestType: 'desconto_acima_alcada' | 'estorno_venda' | 'cancelamento_nota' | 'ajuste_estoque';
+  requestedByName: string;
+  requestedByRole: UserRoleMode;
+  summary: string;
+  details: string;
+  requestedValueBRL: number;
+  requestedPercent?: number;
+  status: 'pendente' | 'aprovado' | 'rejeitado';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+export interface AcquirerReconciliation {
+  id: string;
+  ownerId: string;
+  date: string;
+  channel: 'pix' | 'debito' | 'credito';
+  acquirerName: string;
+  grossSystemBRL: number;
+  grossStatementBRL: number;
+  feeBRL: number;
+  netReceivedBRL: number;
+  status: 'conciliado' | 'divergente';
+  notes: string;
+}
+
+export interface RecurringFinancialEntry {
+  id: string;
+  ownerId: string;
+  type: TransactionType;
+  costType: CostType;
+  category: string;
+  description: string;
+  counterparty: string;
+  accountId: string;
+  amount: number;
+  dayOfMonth: number;
+  active: boolean;
+  lastGeneratedMonth: string; // YYYY-MM
+  attachmentRef?: string;
+}
+
+export interface PromoCampaign {
+  id: string;
+  ownerId: string;
+  name: string;
+  brandFilter: string;
+  categoryFilter: string;
+  discountPercent: number;
+  minPieces: number;
+  validFrom: string;
+  validUntil: string;
+  active: boolean;
+}
+
+export interface OfflineQueuedAction {
+  id: string;
+  actionType: string;
+  entity: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  queuedAt: string;
+  status: 'pendente' | 'conflito' | 'sincronizado';
+  conflictMessage?: string;
 }
 

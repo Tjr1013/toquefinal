@@ -5,7 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { getAuth, type Auth as FirebaseAdminAuth } from 'firebase-admin/auth';
 import firebaseConfig from './firebase-applet-config.json';
 import {
   extractBearerToken,
@@ -13,32 +13,45 @@ import {
   isVerifiedOwnerClaims,
   parseFirebaseServiceAccountJson,
 } from './serverAuth';
+import {
+  WorkspaceAuthError,
+  WorkspaceAuthStore,
+  type WorkspaceSessionRecord,
+  type WorkspaceUserRecord,
+  type WorkspaceUserRole,
+} from './workspaceAuth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_MODEL = 'gemini-4-hydrogen';
-const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-if (
-  process.env.NODE_ENV === 'production' &&
-  !serviceAccountJson &&
-  !process.env.GOOGLE_APPLICATION_CREDENTIALS
-) {
-  throw new Error('Configure Firebase Admin credentials in FIREBASE_SERVICE_ACCOUNT_JSON or GOOGLE_APPLICATION_CREDENTIALS.');
+
+function tryGetFirebaseAuth(): FirebaseAdminAuth | null {
+  try {
+    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    const hasExplicitCreds = Boolean(serviceAccountJson || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+    if (!hasExplicitCreds && process.env.NODE_ENV === 'production') {
+      return null;
+    }
+    const credential = serviceAccountJson
+      ? cert(parseFirebaseServiceAccountJson(serviceAccountJson))
+      : applicationDefault();
+    const appInstance =
+      getApps().find((app) => app.name === 'toquefinal-server') ??
+      initializeApp(
+        {
+          projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+          credential,
+        },
+        'toquefinal-server'
+      );
+    return getAuth(appInstance);
+  } catch {
+    return null;
+  }
 }
-const firebaseAdminCredential = serviceAccountJson
-  ? cert(parseFirebaseServiceAccountJson(serviceAccountJson))
-  : applicationDefault();
-const firebaseAdminApp = getApps().find((app) => app.name === 'toquefinal-server') ??
-  initializeApp(
-    {
-      projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
-      credential: firebaseAdminCredential,
-    },
-    'toquefinal-server'
-  );
-const firebaseAuth = getAuth(firebaseAdminApp);
+
 const INVALID_FIREBASE_TOKEN_CODES = new Set([
   'auth/argument-error',
   'auth/id-token-expired',
@@ -129,38 +142,330 @@ async function runGeminiJsonInteraction<T>(params: {
   return JSON.parse(text) as T;
 }
 
-export async function createServerApp() {
+interface WorkspaceRequest extends Request {
+  workspaceAuth?: {
+    token: string;
+    session: WorkspaceSessionRecord;
+    user: WorkspaceUserRecord;
+  };
+}
+
+export async function createServerApp(options?: { dataDir?: string }) {
   const app = express();
+  const authStore = new WorkspaceAuthStore({ dataDir: options?.dataDir });
+  const firebaseAuth = tryGetFirebaseAuth();
+
   app.set('trust proxy', 1);
+  app.use('/api/auth/workspace-state', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
     res.json({
       status: 'ok',
       aiConfigured: Boolean(getGeminiApiKey()),
       firebaseAdminConfigured: Boolean(serviceAccountJson || process.env.GOOGLE_APPLICATION_CREDENTIALS),
+      independentAuthReady: true,
       model: GEMINI_MODEL,
     });
+  });
+
+  const requireWorkspaceAuth = (req: WorkspaceRequest, res: Response, next: NextFunction) => {
+    const token = extractBearerToken(req.header('authorization'));
+    if (!token) {
+      res.status(401).json({ error: 'Sessão não informada. Entre com seu login da loja.' });
+      return;
+    }
+    const verified = authStore.verifySessionToken(token);
+    if (!verified) {
+      res.status(401).json({ error: 'Sessão expirada, inválida ou encerrada pela Conta Mestre.' });
+      return;
+    }
+    req.workspaceAuth = {
+      token,
+      session: verified.session,
+      user: verified.user,
+    };
+    next();
+  };
+
+  const handleWorkspaceError = (res: Response, err: unknown) => {
+    if (err instanceof WorkspaceAuthError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : 'Erro interno de autenticação.';
+    res.status(500).json({ error: msg });
+  };
+
+  app.get('/api/auth/status', (_req: Request, res: Response) => {
+    res.json(authStore.getAuthStatus());
+  });
+
+  app.post('/api/auth/setup', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = authStore.setupInitialOwner({
+        email: clampString(body.email, 200),
+        name: clampString(body.name, 120),
+        password: typeof body.password === 'string' ? body.password : '',
+        pin: typeof body.pin === 'string' ? body.pin : '',
+        businessName: clampString(body.businessName, 120),
+        userAgent: req.header('user-agent') || '',
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = authStore.loginWithPassword({
+        email: clampString(body.email, 200),
+        password: typeof body.password === 'string' ? body.password : '',
+        pin: typeof body.pin === 'string' ? body.pin : '',
+        clientKey: req.ip || 'local',
+        userAgent: req.header('user-agent') || '',
+      });
+      res.json(result);
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.post('/api/auth/register-staff', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const staff = authStore.registerStaffRequest({
+        name: clampString(body.name, 120),
+        email: clampString(body.email, 200),
+        password: typeof body.password === 'string' ? body.password : '',
+        role: clampString(body.role, 32),
+        pin: typeof body.pin === 'string' ? body.pin : '',
+        whatsapp: clampString(body.whatsapp, 30),
+        notes: clampString(body.notes, 300),
+        clientKey: req.ip || 'local',
+      });
+      res.status(201).json({
+        staff,
+        message: 'Cadastro enviado! Aguardando liberação da Conta Mestre (tarcisiodmt@gmail.com) para entrar.',
+      });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.post('/api/auth/verify-master-pin', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const pin = typeof body.pin === 'string' ? body.pin : '';
+      authStore.verifyMasterPin(pin, req.ip || 'local');
+      res.json({ ok: true });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.post('/api/auth/mfa', (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = authStore.verifyMfaChallenge({
+        challengeToken: clampString(body.challengeToken, 200),
+        pin: typeof body.pin === 'string' ? body.pin : '',
+        clientKey: req.ip || 'local',
+      });
+      res.json(result);
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.get('/api/auth/me', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    const authCtx = req.workspaceAuth!;
+    res.json({
+      session: {
+        id: authCtx.session.id,
+        userId: authCtx.session.userId,
+        email: authCtx.session.email,
+        displayName: authCtx.session.displayName,
+        role: authCtx.session.role,
+        isMaster: authCtx.session.isMaster,
+        userAgent: authCtx.session.userAgent,
+        createdAt: authCtx.session.createdAt,
+        lastSeenAt: authCtx.session.lastSeenAt,
+        expiresAt: authCtx.session.expiresAt,
+        isCurrent: true,
+      },
+      user: {
+        id: authCtx.user.id,
+        name: authCtx.user.name,
+        email: authCtx.user.email,
+        role: authCtx.user.role,
+        status: authCtx.user.status,
+        isMaster: authCtx.user.isMaster,
+        pinEnabled: authCtx.user.pinEnabled,
+        commissionPercent: authCtx.user.commissionPercent,
+        monthlyGoal: authCtx.user.monthlyGoal,
+        whatsapp: authCtx.user.whatsapp,
+      },
+    });
+  });
+
+  app.post('/api/auth/logout', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    authStore.revokeSessionByToken(req.workspaceAuth!.token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/sessions', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const sessions = authStore.listActiveSessions({
+        user: req.workspaceAuth!.user,
+        currentSessionId: req.workspaceAuth!.session.id,
+      });
+      res.json({ sessions });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.post('/api/auth/sessions/:id/revoke', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const revoked = authStore.revokeSessionById(req.workspaceAuth!.user, req.params.id);
+      if (!revoked) {
+        res.status(404).json({ error: 'Sessão não encontrada.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.get('/api/auth/staff', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const staff = authStore.listStaffAccounts(req.workspaceAuth!.user);
+      res.json({ staff });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.post('/api/auth/staff', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const roleRaw = clampString(body.role, 32) as WorkspaceUserRole;
+      const role: Exclude<WorkspaceUserRole, 'dono_gestor'> =
+        roleRaw === 'gerente' || roleRaw === 'caixa' ? roleRaw : 'vendedora';
+      const created = authStore.createStaffAccount(req.workspaceAuth!.user, {
+        name: clampString(body.name, 120),
+        email: clampString(body.email, 200),
+        password: typeof body.password === 'string' ? body.password : '',
+        role,
+        pin: typeof body.pin === 'string' ? body.pin : '',
+        commissionPercent: Number(body.commissionPercent ?? 5),
+        monthlyGoal: Number(body.monthlyGoal ?? 18000),
+        whatsapp: clampString(body.whatsapp, 30),
+        status:
+          body.status === 'pendente' || body.status === 'bloqueado' ? body.status : 'aprovado',
+        notes: clampString(body.notes, 300),
+      });
+      res.status(201).json({ staff: created });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.patch('/api/auth/staff/:id', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const updated = authStore.updateStaffAccount(req.workspaceAuth!.user, req.params.id, {
+        status:
+          body.status === 'aprovado' || body.status === 'bloqueado' || body.status === 'pendente'
+            ? body.status
+            : undefined,
+        role:
+          body.role === 'gerente' || body.role === 'vendedora' || body.role === 'caixa'
+            ? body.role
+            : undefined,
+        newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,
+        pin: typeof body.pin === 'string' ? body.pin : undefined,
+        disablePin: body.disablePin === true,
+        commissionPercent:
+          typeof body.commissionPercent === 'number' ? body.commissionPercent : undefined,
+        monthlyGoal: typeof body.monthlyGoal === 'number' ? body.monthlyGoal : undefined,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+      });
+      res.json({ staff: updated });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.delete('/api/auth/staff/:id', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    try {
+      const deleted = authStore.deleteStaffAccount(req.workspaceAuth!.user, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Conta não encontrada.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      handleWorkspaceError(res, err);
+    }
+  });
+
+  app.get('/api/auth/workspace-state', requireWorkspaceAuth, (_req: WorkspaceRequest, res: Response) => {
+    res.json({ state: authStore.getWorkspaceState() });
+  });
+
+  app.put('/api/auth/workspace-state', requireWorkspaceAuth, (req: WorkspaceRequest, res: Response) => {
+    const body = (req.body || {}) as { state?: unknown };
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
+      res.status(400).json({ error: 'Estado da loja inválido para sincronização.' });
+      return;
+    }
+    authStore.saveWorkspaceState(body.state as Record<string, unknown>);
+    res.json({ ok: true, savedAt: new Date().toISOString() });
   });
 
   app.use('/api/ai', async (req: Request, res: Response, next: NextFunction) => {
     const token = extractBearerToken(req.header('authorization'));
     if (!token) {
-      res.status(401).json({ error: 'Entre com uma conta Google autorizada para usar a IA.' });
+      res.status(401).json({ error: 'Autenticação necessária para consultar a consultoria IA.' });
+      return;
+    }
+
+    // 1. Check independent store workspace session first
+    const verifiedWorkspace = authStore.verifySessionToken(token);
+    if (verifiedWorkspace) {
+      const { user } = verifiedWorkspace;
+      if (user.role === 'caixa' && req.path !== '/generate-communication') {
+        res.status(403).json({ error: 'A consultoria IA executiva está disponível para gestão e vendas.' });
+        return;
+      }
+      next();
+      return;
+    }
+
+    // 2. Fallback to Firebase ID Token if Firebase Admin is configured
+    if (!firebaseAuth) {
+      res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
       return;
     }
 
     try {
       const claims = await firebaseAuth.verifyIdToken(token, true);
       if (!isVerifiedOwnerClaims(claims)) {
-        res.status(403).json({ error: 'A consultoria IA está disponível somente para a proprietária.' });
+        res.status(403).json({ error: 'A consultoria IA está disponível somente para contas autorizadas.' });
         return;
       }
       next();
     } catch (error) {
       const code = getFirebaseAuthErrorCode(error);
       if (INVALID_FIREBASE_TOKEN_CODES.has(code)) {
-        res.status(401).json({ error: 'A sessão Firebase expirou ou foi revogada. Entre novamente.' });
+        res.status(401).json({ error: 'A sessão expirou ou foi revogada. Entre novamente.' });
         return;
       }
       console.error('Firebase token verification failed for an AI API request.', code || 'unknown');
@@ -388,6 +693,7 @@ export async function createServerApp() {
       }
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.sendFile(indexHtml);
       } else {
         res.status(404).send('Build not found. Run npm run build first.');

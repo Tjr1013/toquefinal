@@ -20,9 +20,11 @@ import {
   ClipboardList,
   Cloud,
   Clock3,
+  Download,
   FileSignature,
   FileSpreadsheet,
   FileText,
+  HardDrive,
   Keyboard,
   Landmark,
   LayoutDashboard,
@@ -31,9 +33,12 @@ import {
   MessageCircle,
   PackageCheck,
   Plus,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
@@ -56,23 +61,63 @@ import {
 } from './lib/financeEngine';
 import { computeAllClientScores } from './lib/clientScoreEngine';
 import { BoutiqueSecurityDiagnostic, runBoutiqueSecurityDiagnostic } from './lib/auditEngine';
-import { getAdjustedStockQuantity, validateStockAdjustment } from './lib/inventoryEngine';
-import { prepareBoutiqueSale } from './lib/salesEngine';
+import {
+  computeProductAvailableStock,
+  createPhysicalCountSession,
+  createStockMovementEntry,
+  expireStaleReservations,
+  getAdjustedStockQuantity,
+  recalculateWeightedAverageCost,
+  validateStockAdjustment,
+} from './lib/inventoryEngine';
+import {
+  calculateReturnExchangeTotals,
+  prepareBoutiqueSale,
+} from './lib/salesEngine';
+import {
+  enqueueOfflineAction,
+  loadOfflineQueue,
+  saveOfflineQueue,
+} from './lib/offlineQueue';
+import {
+  BackupRestoreReport,
+  getLastRollbackSnapshotMeta,
+  loadRollbackSnapshotState,
+  saveRollbackSnapshot,
+} from './lib/backupVault';
 import {
   createSellerAccessPayload,
   loadLocalSellerAccessAccounts,
   saveLocalSellerAccessAccounts,
 } from './lib/authRegistry';
 import {
+  buildCleanBlankBoutiqueState,
   buildLocalAuditEntry,
   buildLocalSeedState,
+  clearSampleModelState,
   createDefaultLocalProfile,
   loadLocalBoutiqueState,
   LocalBoutiqueState,
   makeLocalId,
+  normalizeLocalBoutiqueState,
   saveLocalBoutiqueState,
 } from './lib/localBoutiqueStore';
 import {
+  createWorkspaceStaff,
+  deleteWorkspaceStaff,
+  fetchCurrentWorkspaceUser,
+  fetchWorkspaceSessions,
+  fetchWorkspaceStaff,
+  fetchWorkspaceState,
+  logoutWorkspaceAccount,
+  revokeWorkspaceSession,
+  saveWorkspaceStateRemote,
+  updateWorkspaceStaff,
+  verifyWorkspaceMasterPin,
+  WorkspacePublicSession,
+} from './lib/workspaceAuthClient';
+import {
+  clearSamplePortfolio,
   createAccount,
   createAppointment,
   createClient,
@@ -136,13 +181,16 @@ import {
   filterNotesByGlobalScope,
   filterTransactionsByGlobalScope,
   getRoleCapabilities,
+  getRoleDisplayLabel,
   isTabAllowedForRole,
   MAX_BOUTIQUE_SELLERS,
   normalizeFilterKey,
   resolveUniqueSellersList,
 } from './lib/rbac';
 import {
+  AcquirerReconciliation,
   ActiveTab,
+  ApprovalRequest,
   AuditActionType,
   AuditLogEntry,
   AuthorizedSellerAccount,
@@ -154,24 +202,42 @@ import {
   BoutiqueProduct,
   BoutiqueQuote,
   BoutiqueSeller,
+  CashRegisterShift,
   ClientMeasurementEntry,
   ClientRegistrationRecord,
   FinancialAccount,
   FinancialTransaction,
   FitPreference,
+  GiftCardRecord,
   Installment,
   InstallmentStatus,
+  OfflineQueuedAction,
   OperatorSession,
+  PhysicalCountSession,
+  ProductKit,
   PromissoryNote,
+  PromoCampaign,
+  PurchaseOrder,
+  PurchaseOrderLine,
+  RecurringFinancialEntry,
+  ReturnedSaleItem,
+  SaleReturnExchange,
+  SaleTransactionRecord,
   SellerAccessStatus,
+  StockMovementEntry,
+  StockMovementType,
+  StockReservation,
+  StoreCreditEntry,
+  SupplierRecord,
   ThemeVariant,
   UserProfile,
   UserRoleMode,
   WhatsappDispatchLog,
+  WishlistItem,
 } from './types/finance';
 import { EmployeeClockAccess } from './types/attendance';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthGate } from './components/AuthGate';
+import { AuthGate, WorkspaceAuthSuccessPayload } from './components/AuthGate';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { AnnualReportsView } from './components/AnnualReportsView';
 import { SellersAndRoomsView } from './components/SellersAndRoomsView';
@@ -201,6 +267,13 @@ import { ConsignmentView } from './components/ConsignmentView';
 import { PricingView } from './components/PricingView';
 import { EmployeeTimeClock } from './components/EmployeeTimeClock';
 import { TimeClockDashboard } from './components/TimeClockDashboard';
+import { AiBoutiqueCopilotDrawer } from './components/AiBoutiqueCopilotDrawer';
+import { BackupsMemoryHubView } from './components/BackupsMemoryHubView';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   overview: 'Visão Geral & Indicadores',
@@ -222,6 +295,7 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   whatsapp: 'Notificações Automáticas (WhatsApp & E-mail)',
   import: 'Transferir Planilhas Excel',
   reports: 'Relatórios, Auditoria & Exportação',
+  backup_vault: 'Backups, Memória & Auditoria',
   governance: 'Conta Mestre, Cofre, PIN & Auditoria',
 };
 
@@ -286,6 +360,23 @@ function AppContent() {
   const [legalTerms, setLegalTerms] = useState<BoutiqueLegalTerm[]>([]);
   const [lookbooks, setLookbooks] = useState<BoutiqueLookbookItem[]>([]);
   const [consignments, setConsignments] = useState<BoutiqueConsignment[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovementEntry[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [stockReservations, setStockReservations] = useState<StockReservation[]>([]);
+  const [productKits, setProductKits] = useState<ProductKit[]>([]);
+  const [physicalCounts, setPhysicalCounts] = useState<PhysicalCountSession[]>([]);
+  const [saleRecords, setSaleRecords] = useState<SaleTransactionRecord[]>([]);
+  const [salesReturns, setSalesReturns] = useState<SaleReturnExchange[]>([]);
+  const [cashShifts, setCashShifts] = useState<CashRegisterShift[]>([]);
+  const [storeCredits, setStoreCredits] = useState<StoreCreditEntry[]>([]);
+  const [giftCards, setGiftCards] = useState<GiftCardRecord[]>([]);
+  const [wishlistItems, setWishlistItems] = useState<WishlistItem[]>([]);
+  const [approvalRequests, setApprovalRequests] = useState<ApprovalRequest[]>([]);
+  const [reconciliations, setReconciliations] = useState<AcquirerReconciliation[]>([]);
+  const [recurringEntries, setRecurringEntries] = useState<RecurringFinancialEntry[]>([]);
+  const [promoCampaigns, setPromoCampaigns] = useState<PromoCampaign[]>([]);
+  const [workspaceSessions, setWorkspaceSessions] = useState<WorkspacePublicSession[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
@@ -296,52 +387,147 @@ function AppContent() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [pinLocked, setPinLocked] = useState(false);
   const [pendingRoleAfterPin, setPendingRoleAfterPin] = useState<UserRoleMode | null>(null);
   const [stockScannerOpen, setStockScannerOpen] = useState(false);
   const [overviewDossierClientName, setOverviewDossierClientName] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [diagnostic, setDiagnostic] = useState<BoutiqueSecurityDiagnostic>(DEFAULT_DIAGNOSTIC);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedAction[]>(() => loadOfflineQueue());
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const [pwaInstallPrompt, setPwaInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
-  const isAuthenticated = Boolean(user && operatorSession?.authMode === 'google_cloud');
-  const isMasterSession = Boolean(user && operatorSession?.isMaster);
+  const isAuthenticated = Boolean(
+    operatorSession && (operatorSession.authMode === 'workspace_local' || user)
+  );
+  const isMasterSession = Boolean(isAuthenticated && operatorSession?.isMaster);
   const activeRole: UserRoleMode = isMasterSession
     ? profile?.activeRole || 'dono_gestor'
-    : 'vendedora';
+    : operatorSession?.role || 'vendedora';
   const themeMode: ThemeVariant = profile?.themeMode || 'obsidian_rubi_ouro';
   const capabilities = useMemo(
     () => getRoleCapabilities(activeRole, isMasterSession),
     [activeRole, isMasterSession]
   );
 
-  const activeUid = user?.uid || '';
+  const activeUid =
+    user?.uid ||
+    (operatorSession?.authMode === 'workspace_local' ? 'workspace_boutique' : '');
   const operatorEmail = operatorSession?.email || user?.email || '';
   const operatorDisplayName = operatorSession?.displayName || profile?.displayName || operatorEmail;
   const dataSellerFilter = capabilities.canAccessAllSellersFilter
     ? sellerFilter
     : operatorDisplayName || '__unassigned_seller__';
+  const backupScopeId = profile?.uid || operatorEmail || activeUid || 'boutique';
+  const [lastRollbackMeta, setLastRollbackMeta] = useState<{
+    id: string;
+    createdAt: string;
+    reason: string;
+  } | null>(() => getLastRollbackSnapshotMeta(backupScopeId));
 
-  // Persist local state helper (used when authenticated via Master/Seller credentials without Firebase Auth user)
+  useEffect(() => {
+    setLastRollbackMeta(getLastRollbackSnapshotMeta(backupScopeId));
+  }, [backupScopeId]);
+
+  const hydrateFromBoutiqueState = (loaded: LocalBoutiqueState) => {
+    setProfile(loaded.profile);
+    setAccounts(loaded.accounts);
+    setProducts(loaded.products);
+    setNotes(loaded.notes);
+    setInstallments(loaded.installments);
+    setTransactions(loaded.transactions);
+    setClients(loaded.clients);
+    setClientRecords(loaded.clientRecords);
+    setAppointments(loaded.appointments);
+    setWhatsappLogs(loaded.whatsappLogs);
+    setSellers(loaded.sellers);
+    setAuditLogs(loaded.auditLogs);
+    setQuotes(loaded.quotes);
+    setLegalTerms(loaded.legalTerms);
+    setLookbooks(loaded.lookbooks);
+    setConsignments(loaded.consignments);
+    setStockMovements(loaded.stockMovements);
+    setSuppliers(loaded.suppliers);
+    setPurchaseOrders(loaded.purchaseOrders);
+    setStockReservations(expireStaleReservations(loaded.stockReservations));
+    setProductKits(loaded.productKits);
+    setPhysicalCounts(loaded.physicalCounts);
+    setSaleRecords(loaded.saleRecords);
+    setSalesReturns(loaded.salesReturns);
+    setCashShifts(loaded.cashShifts);
+    setStoreCredits(loaded.storeCredits);
+    setGiftCards(loaded.giftCards);
+    setWishlistItems(loaded.wishlistItems);
+    setApprovalRequests(loaded.approvalRequests);
+    setReconciliations(loaded.reconciliations);
+    setRecurringEntries(loaded.recurringEntries);
+    setPromoCampaigns(loaded.promoCampaigns);
+  };
+
+  const buildCurrentBoutiqueState = (): LocalBoutiqueState => ({
+    profile: profile || createDefaultLocalProfile(activeUid || 'workspace_boutique', operatorEmail, operatorDisplayName),
+    accounts,
+    products,
+    notes,
+    installments,
+    transactions,
+    clients,
+    clientRecords,
+    appointments,
+    whatsappLogs,
+    sellers,
+    auditLogs,
+    quotes,
+    legalTerms,
+    lookbooks,
+    consignments,
+    stockMovements,
+    suppliers,
+    purchaseOrders,
+    stockReservations,
+    productKits,
+    physicalCounts,
+    saleRecords,
+    salesReturns,
+    cashShifts,
+    storeCredits,
+    giftCards,
+    wishlistItems,
+    approvalRequests,
+    reconciliations,
+    recurringEntries,
+    promoCampaigns,
+  });
+
+  // Persist local/workspace state cleanly across all modules
   const updateLocalDb = (updater: (prev: LocalBoutiqueState) => LocalBoutiqueState) => {
-    const current = loadLocalBoutiqueState(activeUid, operatorEmail, operatorDisplayName);
-    const next = updater(current);
+    const base =
+      products.length > 0 || clients.length > 0 || accounts.length > 0 || notes.length > 0 || auditLogs.length > 0
+        ? buildCurrentBoutiqueState()
+        : loadLocalBoutiqueState(activeUid || 'workspace_boutique', operatorEmail, operatorDisplayName);
+    const next = normalizeLocalBoutiqueState(
+      updater(base),
+      activeUid || 'workspace_boutique',
+      operatorEmail,
+      operatorDisplayName
+    );
     saveLocalBoutiqueState(next);
-    setProfile(next.profile);
-    setAccounts(next.accounts);
-    setProducts(next.products);
-    setNotes(next.notes);
-    setInstallments(next.installments);
-    setTransactions(next.transactions);
-    setClients(next.clients);
-    setClientRecords(next.clientRecords);
-    setAppointments(next.appointments);
-    setWhatsappLogs(next.whatsappLogs);
-    setSellers(next.sellers);
-    setAuditLogs(next.auditLogs);
-    setQuotes(next.quotes);
-    setLegalTerms(next.legalTerms);
-    setLookbooks(next.lookbooks);
-    setConsignments(next.consignments);
+    hydrateFromBoutiqueState(next);
+    if (operatorSession?.authMode === 'workspace_local' && isOnline) {
+      void saveWorkspaceStateRemote(next as unknown as Record<string, unknown>).catch(() => {
+        const nextQueue = enqueueOfflineAction({
+          actionType: 'SYNC_WORKSPACE_STATE',
+          entity: 'workspaceState',
+          summary: 'Atualização pendente de sincronização com o servidor da loja.',
+          payload: { timestamp: new Date().toISOString() },
+        });
+        setOfflineQueue(nextQueue);
+      });
+    }
   };
 
   // Apply active color theme
@@ -349,7 +535,39 @@ function AppContent() {
     document.documentElement.setAttribute('data-tf-theme', themeMode);
   }, [themeMode]);
 
-  // Redirect away from admin-only tabs when in Vendedora role
+  // Monitor online/offline status, auto-sync offline queue on reconnect, and PWA installability
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (loadOfflineQueue().length > 0) {
+        void saveWorkspaceStateRemote(
+          buildCurrentBoutiqueState() as unknown as Record<string, unknown>
+        )
+          .then(() => {
+            saveOfflineQueue([]);
+            setOfflineQueue([]);
+          })
+          .catch(() => {
+            // Keep pending queue for manual retry
+          });
+      }
+    };
+    const handleOffline = () => setIsOnline(false);
+    const handleInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setPwaInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('beforeinstallprompt', handleInstallPrompt);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
+    };
+  }, []);
+
+  // Redirect away from admin-only tabs when in restricted roles
   useEffect(() => {
     if (!isTabAllowedForRole(activeTab, activeRole)) {
       setActiveTab('overview');
@@ -388,6 +606,7 @@ function AppContent() {
       } else if (e.key === 'Escape') {
         setShortcutsOpen(false);
         setSettingsOpen(false);
+        setCopilotOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -463,6 +682,24 @@ function AppContent() {
         }
       } else {
         setUser(null);
+        try {
+          const ws = await fetchCurrentWorkspaceUser();
+          if (ws) {
+            setOperatorSession({
+              email: ws.user.email,
+              displayName: ws.user.name,
+              role: ws.user.role,
+              isMaster: ws.user.isMaster,
+              authMode: 'workspace_local',
+              sellerAccountId: ws.user.id,
+              authenticatedAt: ws.session.createdAt,
+            });
+            setAuthReady(true);
+            return;
+          }
+        } catch {
+          // No active in-memory workspace session
+        }
         setOperatorSession(null);
         setClockOnlyAccess(null);
         setAuthReady(true);
@@ -471,53 +708,60 @@ function AppContent() {
     return unsub;
   }, []);
 
-  // Load Local State when authenticated via Master/Seller credentials without Google Auth
+  // Load Shared Workspace / Local State when authenticated via independent store login
   useEffect(() => {
     if (!authReady || user) return;
     if (!operatorSession) {
-      setProfile(null);
-      setAccounts([]);
-      setProducts([]);
-      setNotes([]);
-      setInstallments([]);
-      setTransactions([]);
-      setClients([]);
-      setClientRecords([]);
-      setAppointments([]);
-      setWhatsappLogs([]);
-      setSellers([]);
-      setAuditLogs([]);
-      setQuotes([]);
-      setLegalTerms([]);
-      setLookbooks([]);
-      setConsignments([]);
+      hydrateFromBoutiqueState(normalizeLocalBoutiqueState(null, '', '', ''));
       setDataLoading(false);
       return;
     }
 
-    const loaded = loadLocalBoutiqueState(
-      activeUid,
+    let cancelled = false;
+    setDataLoading(true);
+    const localSeededFallback = loadLocalBoutiqueState(
+      'workspace_boutique',
       operatorSession.email,
       operatorSession.displayName
     );
-    setProfile(loaded.profile);
-    setAccounts(loaded.accounts);
-    setProducts(loaded.products);
-    setNotes(loaded.notes);
-    setInstallments(loaded.installments);
-    setTransactions(loaded.transactions);
-    setClients(loaded.clients);
-    setClientRecords(loaded.clientRecords);
-    setAppointments(loaded.appointments);
-    setWhatsappLogs(loaded.whatsappLogs);
-    setSellers(loaded.sellers);
-    setAuditLogs(loaded.auditLogs);
-    setQuotes(loaded.quotes);
-    setLegalTerms(loaded.legalTerms);
-    setLookbooks(loaded.lookbooks);
-    setConsignments(loaded.consignments);
-    setDataLoading(false);
-  }, [authReady, user, operatorSession, activeUid]);
+    hydrateFromBoutiqueState(localSeededFallback);
+
+    void (async () => {
+      try {
+        const remote = await fetchWorkspaceState();
+        if (cancelled) return;
+        if (remote) {
+          const normalized = normalizeLocalBoutiqueState(
+            remote as Partial<LocalBoutiqueState>,
+            'workspace_boutique',
+            operatorSession.email,
+            operatorSession.displayName
+          );
+          saveLocalBoutiqueState(normalized);
+          hydrateFromBoutiqueState(normalized);
+        }
+        if (operatorSession.isMaster) {
+          const [staff, sessions] = await Promise.all([
+            fetchWorkspaceStaff('workspace_boutique'),
+            fetchWorkspaceSessions(),
+          ]);
+          if (!cancelled) {
+            setSellerAccessAccounts(staff);
+            saveLocalSellerAccessAccounts(staff);
+            setWorkspaceSessions(sessions);
+          }
+        }
+      } catch {
+        // Fallback already hydrated cleanly
+      } finally {
+        if (!cancelled) setDataLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, operatorSession]);
 
   // Subscribe to Firestore collections strictly gated on authReady && uid
   const uid = user?.uid;
@@ -1062,7 +1306,7 @@ function AppContent() {
     details?: string;
     status?: 'sucesso' | 'alerta' | 'bloqueado';
   }) => {
-    if (!isAuthenticated || !user) {
+    if (!isAuthenticated) {
       throw new Error('Uma sessão autenticada é necessária para registrar a auditoria.');
     }
     const actorPayload = {
@@ -1071,7 +1315,72 @@ function AppContent() {
       actorRole: activeRole,
       ...input,
     };
-    await recordAuditLog(user.uid, actorPayload);
+    if (user) {
+      await recordAuditLog(user.uid, actorPayload);
+      return;
+    }
+    const entry = buildLocalAuditEntry(activeUid || 'workspace_boutique', actorPayload);
+    updateLocalDb((prev) => ({
+      ...prev,
+      auditLogs: [entry, ...prev.auditLogs].slice(0, 400),
+    }));
+  };
+
+  const handleWorkspaceAuthenticated = async (payload: WorkspaceAuthSuccessPayload) => {
+    setAuthError(null);
+    setClockOnlyAccess(null);
+    setOperatorSession({
+      email: payload.user.email,
+      displayName: payload.user.name,
+      role: payload.user.role,
+      isMaster: payload.user.isMaster,
+      authMode: 'workspace_local',
+      sellerAccountId: payload.user.id,
+      authenticatedAt: payload.session.createdAt,
+    });
+    const loginAudit = buildLocalAuditEntry('workspace_boutique', {
+      actorName: payload.user.name,
+      actorEmail: payload.user.email,
+      actorRole: payload.user.role,
+      action: 'LOGIN_PROPRIO_AUTENTICADO',
+      actionType: 'LOGIN',
+      entity: 'seguranca',
+      targetLabel: payload.user.email,
+      summary: `Acesso próprio autenticado (${payload.user.role}) para ${payload.user.name}.`,
+      status: 'sucesso',
+    });
+    try {
+      const remote = await fetchWorkspaceState();
+      const baseState = normalizeLocalBoutiqueState(
+        (remote as Partial<LocalBoutiqueState> | null) ??
+          loadLocalBoutiqueState('workspace_boutique', payload.user.email, payload.user.name),
+        'workspace_boutique',
+        payload.user.email,
+        payload.user.name
+      );
+      const nextState: LocalBoutiqueState = {
+        ...baseState,
+        auditLogs: [loginAudit, ...baseState.auditLogs].slice(0, 400),
+      };
+      saveLocalBoutiqueState(nextState);
+      hydrateFromBoutiqueState(nextState);
+      if (payload.user.isMaster) {
+        const [staff, sessions] = await Promise.all([
+          fetchWorkspaceStaff('workspace_boutique'),
+          fetchWorkspaceSessions(),
+        ]);
+        setSellerAccessAccounts(staff);
+        saveLocalSellerAccessAccounts(staff);
+        setWorkspaceSessions(sessions);
+      }
+      void saveWorkspaceStateRemote(nextState as unknown as Record<string, unknown>).catch(() => {});
+    } catch {
+      const local = loadLocalBoutiqueState('workspace_boutique', payload.user.email, payload.user.name);
+      hydrateFromBoutiqueState({
+        ...local,
+        auditLogs: [loginAudit, ...local.auditLogs].slice(0, 400),
+      });
+    }
   };
 
   const handleSignIn = async () => {
@@ -1100,8 +1409,14 @@ function AppContent() {
         summary: `Sessão encerrada por ${operatorDisplayName} (${operatorEmail}).`,
         status: 'sucesso',
       });
+    } catch {
+      // Proceed cleanly with sign-out
     } finally {
+      if (operatorSession?.authMode === 'workspace_local') {
+        await logoutWorkspaceAccount();
+      }
       setOperatorSession(null);
+      setWorkspaceSessions([]);
       setPinLocked(false);
       setAuthError(null);
       if (user) {
@@ -1112,7 +1427,7 @@ function AppContent() {
 
   const handleSecureLock = () => {
     setPendingRoleAfterPin(null);
-    if (user) {
+    if (user && !profile?.pinEnabled) {
       void handleSignOut().catch((error) => {
         setAuthError(error instanceof Error ? error.message : 'Falha ao encerrar a sessão.');
       });
@@ -1122,12 +1437,17 @@ function AppContent() {
   };
 
   const persistProfilePatch = async (data: Partial<UserProfile>) => {
+    const safePatch: Partial<UserProfile> = { ...data };
+    if (isMasterSession) {
+      delete safePatch.email;
+      delete safePatch.uid;
+    }
     if (user) {
-      await updateUserSettings(user.uid, data);
+      await updateUserSettings(user.uid, safePatch);
     } else {
       updateLocalDb((prev) => ({
         ...prev,
-        profile: { ...prev.profile, ...data },
+        profile: { ...prev.profile, ...safePatch },
       }));
     }
   };
@@ -1145,7 +1465,7 @@ function AppContent() {
       actionType: 'ATUALIZADO',
       entity: 'seguranca',
       targetLabel: nextRole,
-      summary: `Perfil alternado para ${nextRole === 'dono_gestor' ? 'Dono / Gestor' : 'Vendedora'}.`,
+      summary: `Perfil alternado para "${nextRole}".`,
       status: 'sucesso',
     });
   };
@@ -1221,10 +1541,13 @@ function AppContent() {
     });
   };
 
-  // Master-only Seller Access Management Handlers
+  // Master-only Staff Access Management Handlers
   const handleCreateSellerAccess = async (input: {
     name: string;
     email: string;
+    password?: string;
+    role?: Exclude<UserRoleMode, 'dono_gestor'>;
+    pin?: string;
     commissionPercent: number;
     monthlyGoal: number;
     whatsapp: string;
@@ -1234,6 +1557,66 @@ function AppContent() {
     if (!isMasterSession) {
       throw new Error('Apenas a Conta Mestre pode cadastrar e liberar acessos.');
     }
+    const staffRole: Exclude<UserRoleMode, 'dono_gestor'> = input.role || 'vendedora';
+
+    if (operatorSession?.authMode === 'workspace_local' && !user) {
+      if (!input.password || input.password.trim().length < 6) {
+        throw new Error('Defina uma senha inicial de pelo menos 6 caracteres para o login próprio.');
+      }
+      const created = await createWorkspaceStaff(
+        {
+          name: input.name,
+          email: input.email,
+          password: input.password,
+          role: staffRole,
+          pin: input.pin,
+          commissionPercent: input.commissionPercent,
+          monthlyGoal: input.monthlyGoal,
+          whatsapp: input.whatsapp,
+          status: input.initialStatus,
+          notes: input.notes,
+        },
+        activeUid
+      );
+      const nextAccounts = [...sellerAccessAccounts, created];
+      setSellerAccessAccounts(nextAccounts);
+      saveLocalSellerAccessAccounts(nextAccounts);
+      const hasSellerProfile = sellers.some(
+        (s) => s.name.trim().toLowerCase() === created.name.trim().toLowerCase()
+      );
+      if (!hasSellerProfile && sellers.length < MAX_BOUTIQUE_SELLERS) {
+        updateLocalDb((prev) => ({
+          ...prev,
+          sellers: [
+            ...prev.sellers,
+            {
+              id: makeLocalId('sel'),
+              ownerId: activeUid,
+              name: created.name,
+              role: staffRole,
+              commissionPercent: created.commissionPercent,
+              monthlyGoal: created.monthlyGoal,
+              roomAssigned: staffRole === 'caixa' ? 'Frente de Caixa' : 'Balcão Principal',
+              whatsapp: created.whatsapp,
+              active: created.status === 'aprovado',
+            },
+          ],
+        }));
+      }
+      await logAudit({
+        action:
+          created.status === 'aprovado'
+            ? 'LIBERAR_ACESSO_EQUIPE'
+            : 'CADASTRAR_ACESSO_PENDENTE',
+        actionType: created.status === 'aprovado' ? 'APROVACAO' : 'CRIADO',
+        entity: 'sellerAccess',
+        targetLabel: `${created.name} (${created.email})`,
+        summary: `Conta Mestre cadastrou acesso ${staffRole} para ${created.name} (${created.status}).`,
+        status: 'sucesso',
+      });
+      return;
+    }
+
     const payload = await createSellerAccessPayload({
       ownerId: activeUid,
       name: input.name,
@@ -1251,14 +1634,13 @@ function AppContent() {
       const id = await createSellerAccessAccount(user.uid, payload);
       const created: AuthorizedSellerAccount = { id, ...payload };
       saveLocalSellerAccessAccounts([...sellerAccessAccounts, created]);
-      // Ensure Seller profile exists if within cap
       const hasSellerProfile = sellers.some(
         (s) => s.name.trim().toLowerCase() === payload.name.trim().toLowerCase()
       );
       if (!hasSellerProfile && sellers.length < MAX_BOUTIQUE_SELLERS) {
         await createSeller(user.uid, {
           name: payload.name,
-          role: 'vendedora',
+          role: staffRole,
           commissionPercent: payload.commissionPercent,
           monthlyGoal: payload.monthlyGoal,
           roomAssigned: 'Balcão Principal',
@@ -1271,29 +1653,6 @@ function AppContent() {
       const nextAccounts = [...sellerAccessAccounts, created];
       setSellerAccessAccounts(nextAccounts);
       saveLocalSellerAccessAccounts(nextAccounts);
-
-      const hasSellerProfile = sellers.some(
-        (s) => s.name.trim().toLowerCase() === payload.name.trim().toLowerCase()
-      );
-      if (!hasSellerProfile && sellers.length < MAX_BOUTIQUE_SELLERS) {
-        updateLocalDb((prev) => ({
-          ...prev,
-          sellers: [
-            ...prev.sellers,
-            {
-              id: makeLocalId('sel'),
-              ownerId: activeUid,
-              name: payload.name,
-              role: 'vendedora',
-              commissionPercent: payload.commissionPercent,
-              monthlyGoal: payload.monthlyGoal,
-              roomAssigned: 'Balcão Principal',
-              whatsapp: payload.whatsapp,
-              active: payload.status === 'aprovado',
-            },
-          ],
-        }));
-      }
     }
 
     await logAudit({
@@ -1314,7 +1673,9 @@ function AppContent() {
     if (!isMasterSession) return;
     const target = sellerAccessAccounts.find((a) => a.id === accessId);
     const nowIso = status === 'aprovado' ? new Date().toISOString() : '';
-    if (user) {
+    if (operatorSession?.authMode === 'workspace_local' && !user) {
+      await updateWorkspaceStaff(accessId, { status }, activeUid);
+    } else if (user) {
       await updateSellerAccessStatus(accessId, status, operatorEmail);
     }
     const nextAccounts = sellerAccessAccounts.map((a) =>
@@ -1339,7 +1700,9 @@ function AppContent() {
   const handleDeleteSellerAccess = async (accessId: string) => {
     if (!isMasterSession) return;
     const target = sellerAccessAccounts.find((a) => a.id === accessId);
-    if (user) {
+    if (operatorSession?.authMode === 'workspace_local' && !user) {
+      await deleteWorkspaceStaff(accessId);
+    } else if (user) {
       await deleteSellerAccessAccount(accessId);
     }
     const nextAccounts = sellerAccessAccounts.filter((a) => a.id !== accessId);
@@ -1352,9 +1715,1112 @@ function AppContent() {
       entity: 'sellerAccess',
       entityId: accessId,
       targetLabel: target ? `${target.name} (${target.email})` : accessId,
-      summary: `Acesso da vendedora ${target?.name || accessId} (${target?.email || ''}) excluído pela Conta Mestre.`,
+      summary: `Acesso da colaboradora ${target?.name || accessId} (${target?.email || ''}) excluído pela Conta Mestre.`,
       status: 'alerta',
     });
+  };
+
+  const handleSyncOfflineQueue = async () => {
+    if (!isOnline || syncingOffline) return;
+    setSyncingOffline(true);
+    try {
+      if (operatorSession?.authMode === 'workspace_local') {
+        await saveWorkspaceStateRemote(
+          buildCurrentBoutiqueState() as unknown as Record<string, unknown>
+        );
+      }
+      saveOfflineQueue([]);
+      setOfflineQueue([]);
+      await logAudit({
+        action: 'SINCRONIZAR_FILA_OFFLINE',
+        actionType: 'ATUALIZADO',
+        entity: 'sistema',
+        summary: 'Ações armazenadas offline sincronizadas com sucesso.',
+      });
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
+
+  // --- Extended Retail, Inventory, Cash Shifts, CRM & Restore Handlers ---
+  const handleCreateSupplier = async (input: Omit<SupplierRecord, 'id' | 'ownerId' | 'createdAt'>) => {
+    const newSup: SupplierRecord = {
+      id: makeLocalId('sup'),
+      ownerId: activeUid,
+      createdAt: todayISO(),
+      ...input,
+    };
+    updateLocalDb((prev) => ({ ...prev, suppliers: [newSup, ...prev.suppliers] }));
+    await logAudit({
+      action: 'CADASTRAR_FORNECEDOR',
+      actionType: 'CRIADO',
+      entity: 'suppliers',
+      targetLabel: input.name,
+      summary: `Fornecedor "${input.name}" cadastrado (lead time ${input.leadTimeDays}d).`,
+    });
+  };
+
+  const handleCreatePurchaseOrder = async (input: {
+    supplierId: string;
+    expectedDeliveryDate: string;
+    freightCostBRL: number;
+    extraCostsBRL: number;
+    lines: PurchaseOrderLine[];
+    notes: string;
+  }) => {
+    const sup = suppliers.find((s) => s.id === input.supplierId);
+    const itemsSubtotalBRL = Number(
+      input.lines.reduce((sum, l) => sum + l.orderedQty * l.unitCostBRL, 0).toFixed(2)
+    );
+    const totalCostBRL = Number((itemsSubtotalBRL + input.freightCostBRL + input.extraCostsBRL).toFixed(2));
+    const po: PurchaseOrder = {
+      id: makeLocalId('po'),
+      ownerId: activeUid,
+      poCode: `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(purchaseOrders.length + 1).padStart(3, '0')}`,
+      supplierId: input.supplierId,
+      supplierName: sup?.name || 'Fornecedor Boutique',
+      orderDate: todayISO(),
+      expectedDeliveryDate: input.expectedDeliveryDate || todayISO(),
+      status: 'enviado',
+      freightCostBRL: input.freightCostBRL,
+      extraCostsBRL: input.extraCostsBRL,
+      subtotalCostBRL: itemsSubtotalBRL,
+      totalCostBRL,
+      lines: input.lines,
+      receipts: [],
+      notes: input.notes,
+    };
+    updateLocalDb((prev) => ({ ...prev, purchaseOrders: [po, ...prev.purchaseOrders] }));
+    await logAudit({
+      action: 'EMITIR_PEDIDO_COMPRA',
+      actionType: 'CRIADO',
+      entity: 'purchaseOrders',
+      targetLabel: po.poCode,
+      summary: `Pedido de compra ${po.poCode} (${po.supplierName}) emitido no valor total de R$ ${po.totalCostBRL.toFixed(2)}.`,
+    });
+  };
+
+  const handleReceivePurchaseOrder = async (params: {
+    poId: string;
+    freightAppliedBRL: number;
+    receivedByProductId: Record<string, number>;
+    notes: string;
+  }) => {
+    const po = purchaseOrders.find((p) => p.id === params.poId);
+    if (!po) throw new Error('Pedido de compra não encontrado.');
+    const totalUnitsNow = Object.values(params.receivedByProductId).reduce(
+      (sum, q) => sum + Math.max(0, Math.floor(q)),
+      0
+    );
+    if (totalUnitsNow <= 0) {
+      throw new Error('Informe ao menos 1 unidade recebida.');
+    }
+    const freightPerUnit = params.freightAppliedBRL / totalUnitsNow;
+    const newMovs: StockMovementEntry[] = [];
+    let batchCostBRL = 0;
+
+    updateLocalDb((prev) => {
+      const updatedProducts = prev.products.map((prod) => {
+        const recQty = Math.max(0, Math.floor(params.receivedByProductId[prod.id] || 0));
+        if (recQty <= 0) return prod;
+        const poLine = po.lines.find((l) => l.productId === prod.id);
+        const unitBaseCost = poLine?.unitCostBRL ?? prod.costPrice;
+        const unitCostWithFreight = Number((unitBaseCost + freightPerUnit).toFixed(2));
+        batchCostBRL += recQty * unitCostWithFreight;
+        const nextAvgCost = recalculateWeightedAverageCost({
+          currentQty: prod.stockQty,
+          currentUnitCost: prod.avgCostPrice ?? prod.costPrice,
+          receivedQty: recQty,
+          receivedUnitCostWithFreight: unitCostWithFreight,
+        });
+        const nextQty = prod.stockQty + recQty;
+        newMovs.push(
+          createStockMovementEntry({
+            ownerId: activeUid,
+            product: prod,
+            movementType: 'compra',
+            quantityDelta: recQty,
+            balanceBefore: prod.stockQty,
+            balanceAfter: nextQty,
+            unitCostBRL: unitCostWithFreight,
+            operatorName: operatorDisplayName,
+            operatorEmail,
+            reason: `Recebimento ${po.poCode} (frete rateado R$ ${freightPerUnit.toFixed(2)}/un) · ${params.notes}`.trim(),
+            relatedRef: po.poCode,
+          })
+        );
+        return {
+          ...prod,
+          stockQty: nextQty,
+          costPrice: unitBaseCost,
+          avgCostPrice: nextAvgCost,
+        };
+      });
+
+      const updatedPOs = prev.purchaseOrders.map((cur) => {
+        if (cur.id !== po.id) return cur;
+        const updatedLines = cur.lines.map((line) => {
+          const recNow = Math.max(0, Math.floor(params.receivedByProductId[line.productId] || 0));
+          return {
+            ...line,
+            receivedQty: Math.min(line.orderedQty, line.receivedQty + recNow),
+          };
+        });
+        const allComplete = updatedLines.every((l) => l.receivedQty >= l.orderedQty);
+        const receiptEntry = {
+          id: makeLocalId('rcp'),
+          receivedAt: new Date().toISOString(),
+          operatorName: operatorDisplayName,
+          freightAppliedBRL: params.freightAppliedBRL,
+          itemsReceived: Object.entries(params.receivedByProductId)
+            .filter(([, q]) => q > 0)
+            .map(([productId, qty]) => {
+              const lineMatch = cur.lines.find((l) => l.productId === productId);
+              return {
+                productId,
+                qty: Math.floor(qty),
+                effectiveUnitCostBRL: Number(
+                  ((lineMatch?.unitCostBRL ?? 0) + freightPerUnit).toFixed(2)
+                ),
+              };
+            }),
+          notes: params.notes,
+        };
+        return {
+          ...cur,
+          lines: updatedLines,
+          status: allComplete ? ('recebido_total' as const) : ('recebido_parcial' as const),
+          receipts: [...cur.receipts, receiptEntry],
+        };
+      });
+
+      const payableTx: FinancialTransaction = {
+        id: makeLocalId('trx'),
+        ownerId: activeUid,
+        type: 'despesa',
+        costType: 'variavel',
+        category: 'Compra de Mercadoria (Fornecedor)',
+        description: `Recebimento ${po.poCode} — ${po.supplierName} (${totalUnitsNow} un.)`,
+        counterparty: po.supplierName,
+        sellerName: '',
+        accountId: accounts[0]?.id || '',
+        noteId: '',
+        installmentId: '',
+        amount: Number(batchCostBRL.toFixed(2)),
+        dueDate: todayISO(),
+        paidDate: '',
+        status: 'pendente',
+      };
+
+      return {
+        ...prev,
+        products: updatedProducts,
+        purchaseOrders: updatedPOs,
+        stockMovements: [...newMovs, ...prev.stockMovements],
+        transactions: [payableTx, ...prev.transactions],
+      };
+    });
+
+    await logAudit({
+      action: 'RECEBER_PEDIDO_COMPRA',
+      actionType: 'CRIADO',
+      entity: 'purchaseOrders',
+      entityId: po.id,
+      targetLabel: po.poCode,
+      summary: `Recebimento de ${totalUnitsNow} peça(s) do pedido ${po.poCode} (${po.supplierName}) com custo médio recalculado.`,
+    });
+  };
+
+  const handleStartPhysicalCount = async (blindMode: boolean, countNotes: string) => {
+    const session = createPhysicalCountSession({
+      ownerId: activeUid,
+      products,
+      operatorName: operatorDisplayName,
+      blindMode,
+      notes: countNotes,
+    });
+    updateLocalDb((prev) => ({ ...prev, physicalCounts: [session, ...prev.physicalCounts] }));
+    await logAudit({
+      action: 'INICIAR_INVENTARIO_FISICO',
+      actionType: 'CRIADO',
+      entity: 'physicalCounts',
+      targetLabel: session.countCode,
+      summary: `Inventário ${session.countCode} iniciado (${blindMode ? 'Contagem Cega' : 'Guiada'}).`,
+    });
+  };
+
+  const handleUpdatePhysicalCountItem = async (countId: string, productId: string, countedQty: number) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      physicalCounts: prev.physicalCounts.map((cnt) => {
+        if (cnt.id !== countId) return cnt;
+        const nextItems = cnt.items.map((it) =>
+          it.productId === productId
+            ? { ...it, countedQty: Math.max(0, Math.floor(countedQty)), delta: Math.max(0, Math.floor(countedQty)) - it.systemQty }
+            : it
+        );
+        return {
+          ...cnt,
+          items: nextItems,
+          totalDivergenceUnits: nextItems.reduce((s, it) => s + Math.abs(it.delta), 0),
+        };
+      }),
+    }));
+  };
+
+  const handleApplyPhysicalCount = async (countId: string) => {
+    const target = physicalCounts.find((c) => c.id === countId);
+    if (!target || target.status === 'concluida') return;
+    const adjMovs: StockMovementEntry[] = [];
+    updateLocalDb((prev) => {
+      const updatedProducts = prev.products.map((p) => {
+        const line = target.items.find((it) => it.productId === p.id);
+        if (!line || line.countedQty === p.stockQty) return p;
+        const delta = line.countedQty - p.stockQty;
+        adjMovs.push(
+          createStockMovementEntry({
+            ownerId: activeUid,
+            product: p,
+            movementType: 'ajuste',
+            quantityDelta: delta,
+            balanceBefore: p.stockQty,
+            balanceAfter: line.countedQty,
+            operatorName: operatorDisplayName,
+            operatorEmail,
+            reason: `Inventário físico ${target.countCode}`,
+            relatedRef: target.countCode,
+          })
+        );
+        return { ...p, stockQty: line.countedQty };
+      });
+      return {
+        ...prev,
+        products: updatedProducts,
+        stockMovements: [...adjMovs, ...prev.stockMovements],
+        physicalCounts: prev.physicalCounts.map((c) =>
+          c.id === countId
+            ? {
+                ...c,
+                status: 'concluida' as const,
+                items: c.items.map((it) => ({ ...it, applied: true })),
+              }
+            : c
+        ),
+      };
+    });
+    await logAudit({
+      action: 'APLICAR_INVENTARIO_FISICO',
+      actionType: 'ATUALIZADO',
+      entity: 'physicalCounts',
+      entityId: countId,
+      targetLabel: target.countCode,
+      summary: `Inventário ${target.countCode} aplicado ao estoque (${adjMovs.length} ajuste(s)).`,
+    });
+  };
+
+  const handleCreateReservation = async (input: {
+    productId: string;
+    quantity: number;
+    clientId: string;
+    clientName: string;
+    hoursValid: number;
+    notes: string;
+  }) => {
+    const prod = products.find((p) => p.id === input.productId);
+    if (!prod) throw new Error('Peça não encontrada.');
+    const avail = computeProductAvailableStock(prod, stockReservations).availableQty;
+    if (input.quantity > avail) {
+      throw new Error(`Saldo disponível insuficiente para reserva (${avail} un. livres).`);
+    }
+    const now = new Date();
+    const expires = new Date(now.getTime() + Math.max(1, input.hoursValid) * 3_600_000);
+    const res: StockReservation = {
+      id: makeLocalId('res'),
+      ownerId: activeUid,
+      productId: prod.id,
+      sku: prod.sku,
+      productName: prod.name,
+      quantity: input.quantity,
+      clientId: input.clientId,
+      clientName: input.clientName,
+      sellerName: operatorDisplayName,
+      reservedAt: now.toISOString(),
+      expiresAt: expires.toISOString(),
+      status: 'ativa',
+      notes: input.notes,
+    };
+    updateLocalDb((prev) => ({ ...prev, stockReservations: [res, ...prev.stockReservations] }));
+    await logAudit({
+      action: 'RESERVAR_PECA',
+      actionType: 'CRIADO',
+      entity: 'stockReservations',
+      targetLabel: `${prod.name} · ${input.clientName}`,
+      summary: `Reserva de ${input.quantity}x ${prod.name} (${prod.size}) por ${input.hoursValid}h para ${input.clientName}.`,
+    });
+  };
+
+  const handleUpdateReservationStatus = async (
+    reservationId: string,
+    status: StockReservation['status']
+  ) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      stockReservations: prev.stockReservations.map((r) =>
+        r.id === reservationId ? { ...r, status } : r
+      ),
+    }));
+    await logAudit({
+      action: 'ATUALIZAR_RESERVA',
+      actionType: 'ATUALIZADO',
+      entity: 'stockReservations',
+      entityId: reservationId,
+      summary: `Status da reserva atualizado para "${status}".`,
+    });
+  };
+
+  const handleCreateProductKit = async (input: {
+    kitSku: string;
+    name: string;
+    items: { productId: string; quantity: number }[];
+    kitSalePrice: number;
+  }) => {
+    const kitItems = input.items.map((it) => {
+      const prod = products.find((p) => p.id === it.productId);
+      return {
+        productId: it.productId,
+        sku: prod?.sku || '',
+        productName: prod?.name || 'Peça',
+        quantity: it.quantity,
+        unitSalePrice: prod?.salePrice || 0,
+      };
+    });
+    const regularPriceTotal = Number(
+      kitItems.reduce((sum, item) => sum + item.unitSalePrice * item.quantity, 0).toFixed(2)
+    );
+    const kit: ProductKit = {
+      id: makeLocalId('kit'),
+      ownerId: activeUid,
+      kitSku: input.kitSku.trim().toUpperCase(),
+      name: input.name.trim(),
+      items: kitItems.map(({ unitSalePrice: _unit, ...rest }) => rest),
+      regularPriceTotal,
+      kitSalePrice: Number(input.kitSalePrice.toFixed(2)),
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    updateLocalDb((prev) => ({ ...prev, productKits: [kit, ...prev.productKits] }));
+    await logAudit({
+      action: 'CRIAR_KIT_COMBO',
+      actionType: 'CRIADO',
+      entity: 'productKits',
+      targetLabel: kit.name,
+      summary: `Kit "${kit.name}" (${kit.kitSku}) criado por R$ ${kit.kitSalePrice.toFixed(2)}.`,
+    });
+  };
+
+  const handleToggleProductKit = async (kitId: string, active: boolean) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      productKits: prev.productKits.map((k) => (k.id === kitId ? { ...k, active } : k)),
+    }));
+  };
+
+  const handleRecordReturnExchange = async (input: {
+    originalSale: SaleTransactionRecord;
+    type: 'troca' | 'devolucao';
+    resolution: 'credito_loja' | 'reembolso' | 'troca_peca';
+    returnedItems: ReturnedSaleItem[];
+    reason: string;
+  }) => {
+    const sellerObj = sellers.find(
+      (s) => s.name.trim().toLowerCase() === input.originalSale.sellerName.trim().toLowerCase()
+    );
+    const totals = calculateReturnExchangeTotals({
+      originalSale: input.originalSale,
+      returnedItems: input.returnedItems,
+      sellerCommissionPercent: sellerObj?.commissionPercent ?? profile?.defaultCommissionPercent ?? 5,
+    });
+    const entry: SaleReturnExchange = {
+      id: makeLocalId('ret'),
+      ownerId: activeUid,
+      returnCode: `DEV-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+      originalSaleId: input.originalSale.id,
+      originalSaleCode: input.originalSale.saleCode,
+      clientId: input.originalSale.clientId,
+      clientName: input.originalSale.clientName,
+      sellerName: input.originalSale.sellerName,
+      type: input.type,
+      resolution: input.resolution,
+      returnedItems: input.returnedItems,
+      totalReturnedBRL: totals.totalReturnedBRL,
+      commissionDeductedBRL: totals.commissionDeductedBRL,
+      operatorName: operatorDisplayName,
+      reason: input.reason,
+      createdAt: new Date().toISOString(),
+    };
+
+    const movs: StockMovementEntry[] = [];
+    updateLocalDb((prev) => {
+      const updatedProducts = prev.products.map((p) => {
+        const retItemsForProd = input.returnedItems.filter((it) => it.productId === p.id);
+        if (retItemsForProd.length === 0) return p;
+        let currentQty = p.stockQty;
+        retItemsForProd.forEach((it) => {
+          if (it.condition === 'revenda') {
+            const afterQty = currentQty + it.quantity;
+            movs.push(
+              createStockMovementEntry({
+                ownerId: activeUid,
+                product: p,
+                movementType: input.type,
+                quantityDelta: it.quantity,
+                balanceBefore: currentQty,
+                balanceAfter: afterQty,
+                operatorName: operatorDisplayName,
+                operatorEmail,
+                reason: `${input.type === 'troca' ? 'Troca' : 'Devolução'} (${input.originalSale.saleCode}): ${input.reason}`,
+                relatedRef: input.originalSale.saleCode,
+              })
+            );
+            currentQty = afterQty;
+          } else {
+            movs.push(
+              createStockMovementEntry({
+                ownerId: activeUid,
+                product: p,
+                movementType: 'avaria',
+                quantityDelta: 0,
+                balanceBefore: currentQty,
+                balanceAfter: currentQty,
+                operatorName: operatorDisplayName,
+                operatorEmail,
+                reason: `Avaria em ${input.type} (${input.originalSale.saleCode}): ${input.reason}`,
+                relatedRef: input.originalSale.saleCode,
+              })
+            );
+          }
+        });
+        return { ...p, stockQty: currentQty };
+      });
+
+      const nextCredits =
+        input.resolution === 'credito_loja'
+          ? [
+              {
+                id: makeLocalId('crd'),
+                ownerId: activeUid,
+                clientId: input.originalSale.clientId,
+                clientName: input.originalSale.clientName,
+                type: 'credito' as const,
+                amountBRL: totals.totalReturnedBRL,
+                originRef: `RET-${input.originalSale.saleCode}`,
+                notes: `${input.type === 'troca' ? 'Troca' : 'Devolução'}: ${input.reason}`,
+                createdAt: new Date().toISOString(),
+              },
+              ...prev.storeCredits,
+            ]
+          : prev.storeCredits;
+
+      const nextTx =
+        input.resolution === 'reembolso'
+          ? [
+              {
+                id: makeLocalId('trx'),
+                ownerId: activeUid,
+                type: 'despesa' as const,
+                costType: 'variavel' as const,
+                category: 'Estorno & Reembolso de Venda',
+                description: `Reembolso ${input.originalSale.saleCode} (${input.originalSale.clientName})`,
+                counterparty: input.originalSale.clientName,
+                sellerName: input.originalSale.sellerName,
+                accountId: accounts[0]?.id || '',
+                noteId: '',
+                installmentId: '',
+                amount: totals.totalReturnedBRL,
+                dueDate: todayISO(),
+                paidDate: todayISO(),
+                status: 'pago' as const,
+              },
+              ...prev.transactions,
+            ]
+          : prev.transactions;
+
+      return {
+        ...prev,
+        products: updatedProducts,
+        stockMovements: [...movs, ...prev.stockMovements],
+        salesReturns: [entry, ...prev.salesReturns],
+        storeCredits: nextCredits,
+        transactions: nextTx,
+      };
+    });
+
+    await logAudit({
+      action: input.type === 'troca' ? 'REGISTRAR_TROCA' : 'REGISTRAR_DEVOLUCAO',
+      actionType: 'ESTORNO',
+      entity: 'salesReturns',
+      targetLabel: `${input.originalSale.saleCode} · ${input.originalSale.clientName}`,
+      summary: `${input.type.toUpperCase()} de R$ ${totals.totalReturnedBRL.toFixed(2)} (${input.resolution}) · comissão deduzida R$ ${totals.commissionDeductedBRL.toFixed(2)}.`,
+      status: 'alerta',
+    });
+  };
+
+  const handleOpenCashShift = async (openingFloatBRL: number, shiftNotes: string) => {
+    const newShift: CashRegisterShift = {
+      id: makeLocalId('shf'),
+      ownerId: activeUid,
+      shiftCode: `CX-${todayISO().replace(/-/g, '')}-${String(cashShifts.length + 1).padStart(2, '0')}`,
+      operatorName: operatorDisplayName,
+      openedAt: new Date().toISOString(),
+      closedAt: '',
+      status: 'aberto',
+      openingFloatBRL,
+      movements: [],
+      expectedCashBRL: openingFloatBRL,
+      expectedPixBRL: 0,
+      expectedDebitBRL: 0,
+      expectedCreditBRL: 0,
+      countedCashBRL: 0,
+      countedPixBRL: 0,
+      countedDebitBRL: 0,
+      countedCreditBRL: 0,
+      divergenceTotalBRL: 0,
+      notes: shiftNotes,
+    };
+    updateLocalDb((prev) => ({ ...prev, cashShifts: [newShift, ...prev.cashShifts] }));
+    await logAudit({
+      action: 'ABRIR_TURNO_CAIXA',
+      actionType: 'CRIADO',
+      entity: 'cashShifts',
+      summary: `Turno de caixa aberto com fundo de troco R$ ${openingFloatBRL.toFixed(2)} por ${operatorDisplayName}.`,
+    });
+  };
+
+  const handleAddCashShiftMovement = async (
+    shiftId: string,
+    type: 'suprimento' | 'sangria',
+    amountBRL: number,
+    reason: string
+  ) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      cashShifts: prev.cashShifts.map((s) => {
+        if (s.id !== shiftId) return s;
+        const mov = {
+          id: makeLocalId('cmv'),
+          type,
+          amountBRL,
+          reason,
+          operatorName: operatorDisplayName,
+          occurredAt: new Date().toISOString(),
+        };
+        const delta = type === 'suprimento' ? amountBRL : -amountBRL;
+        return {
+          ...s,
+          movements: [...s.movements, mov],
+          expectedCashBRL: Number((s.expectedCashBRL + delta).toFixed(2)),
+        };
+      }),
+    }));
+    await logAudit({
+      action: type === 'sangria' ? 'REGISTRAR_SANGRIA' : 'REGISTRAR_SUPRIMENTO',
+      actionType: type === 'sangria' ? 'BAIXA' : 'CRIADO',
+      entity: 'cashShifts',
+      entityId: shiftId,
+      summary: `${type.toUpperCase()} de R$ ${amountBRL.toFixed(2)} no caixa (${reason}).`,
+      status: type === 'sangria' ? 'alerta' : 'sucesso',
+    });
+  };
+
+  const handleCloseCashShift = async (params: {
+    shiftId: string;
+    countedCashBRL: number;
+    countedPixBRL: number;
+    countedDebitBRL: number;
+    countedCreditBRL: number;
+    notes: string;
+  }) => {
+    const target = cashShifts.find((s) => s.id === params.shiftId);
+    if (!target) return;
+    const expectedTotal =
+      target.expectedCashBRL + target.expectedPixBRL + target.expectedDebitBRL + target.expectedCreditBRL;
+    const countedTotal =
+      params.countedCashBRL +
+      params.countedPixBRL +
+      params.countedDebitBRL +
+      params.countedCreditBRL;
+    const divergenceTotalBRL = Number((countedTotal - expectedTotal).toFixed(2));
+
+    updateLocalDb((prev) => ({
+      ...prev,
+      cashShifts: prev.cashShifts.map((s) =>
+        s.id === params.shiftId
+          ? {
+              ...s,
+              closedAt: new Date().toISOString(),
+              countedCashBRL: params.countedCashBRL,
+              countedPixBRL: params.countedPixBRL,
+              countedDebitBRL: params.countedDebitBRL,
+              countedCreditBRL: params.countedCreditBRL,
+              divergenceTotalBRL,
+              status: 'fechado' as const,
+              notes: [s.notes, params.notes].filter(Boolean).join(' · '),
+            }
+          : s
+      ),
+    }));
+    await logAudit({
+      action: 'FECHAR_TURNO_CAIXA',
+      actionType: 'APROVACAO',
+      entity: 'cashShifts',
+      entityId: params.shiftId,
+      summary: `Turno fechado por ${operatorDisplayName}. Esperado R$ ${expectedTotal.toFixed(2)} · Contado R$ ${countedTotal.toFixed(2)} · Divergência R$ ${divergenceTotalBRL.toFixed(2)}.`,
+      status: Math.abs(divergenceTotalBRL) > 0.01 ? 'alerta' : 'sucesso',
+    });
+  };
+
+  const handleCreateReconciliation = async (
+    input: Omit<AcquirerReconciliation, 'id' | 'ownerId' | 'status'>
+  ) => {
+    const div = Number((input.netReceivedBRL - (input.grossStatementBRL - input.feeBRL)).toFixed(2));
+    const entry: AcquirerReconciliation = {
+      id: makeLocalId('recn'),
+      ownerId: activeUid,
+      ...input,
+      status: Math.abs(div) <= 0.5 ? 'conciliado' : 'divergente',
+    };
+    updateLocalDb((prev) => ({ ...prev, reconciliations: [entry, ...prev.reconciliations] }));
+    await logAudit({
+      action: 'CONCILIAR_MAQUININHA_PIX',
+      actionType: 'CRIADO',
+      entity: 'reconciliations',
+      targetLabel: input.acquirerName,
+      summary: `Conciliação ${input.acquirerName} (${input.date}): extrato R$ ${input.grossStatementBRL.toFixed(2)} · líquido R$ ${input.netReceivedBRL.toFixed(2)}.`,
+    });
+  };
+
+  const handleCreateRecurringEntry = async (
+    input: Omit<RecurringFinancialEntry, 'id' | 'ownerId' | 'lastGeneratedMonth'>
+  ) => {
+    const rec: RecurringFinancialEntry = {
+      id: makeLocalId('rcr'),
+      ownerId: activeUid,
+      lastGeneratedMonth: '',
+      ...input,
+    };
+    updateLocalDb((prev) => ({ ...prev, recurringEntries: [rec, ...prev.recurringEntries] }));
+  };
+
+  const handleGenerateRecurringForMonth = async (entryId: string) => {
+    const rec = recurringEntries.find((r) => r.id === entryId);
+    if (!rec) return;
+    const monthKey = todayISO().slice(0, 7);
+    const dueDate = `${monthKey}-${String(Math.min(28, Math.max(1, rec.dayOfMonth))).padStart(2, '0')}`;
+    const newTx: FinancialTransaction = {
+      id: makeLocalId('trx'),
+      ownerId: activeUid,
+      type: rec.type,
+      costType: rec.costType,
+      category: rec.category,
+      description: `${rec.description} (${monthKey})`,
+      counterparty: rec.counterparty,
+      sellerName: '',
+      accountId: rec.accountId || accounts[0]?.id || '',
+      noteId: '',
+      installmentId: '',
+      amount: rec.amount,
+      dueDate,
+      paidDate: '',
+      status: 'pendente',
+    };
+    updateLocalDb((prev) => ({
+      ...prev,
+      transactions: [newTx, ...prev.transactions],
+      recurringEntries: prev.recurringEntries.map((r) =>
+        r.id === entryId ? { ...r, lastGeneratedMonth: monthKey } : r
+      ),
+    }));
+  };
+
+  const handleToggleRecurringEntry = async (entryId: string, active: boolean) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      recurringEntries: prev.recurringEntries.map((r) => (r.id === entryId ? { ...r, active } : r)),
+    }));
+  };
+
+  const handleAddStoreCredit = async (input: {
+    clientId: string;
+    clientName: string;
+    type: 'credito' | 'debito';
+    amountBRL: number;
+    originRef: string;
+    notes: string;
+  }) => {
+    const entry: StoreCreditEntry = {
+      id: makeLocalId('crd'),
+      ownerId: activeUid,
+      ...input,
+      createdAt: new Date().toISOString(),
+    };
+    updateLocalDb((prev) => ({ ...prev, storeCredits: [entry, ...prev.storeCredits] }));
+    await logAudit({
+      action: input.type === 'credito' ? 'LANCAR_CREDITO_LOJA' : 'ABATER_CREDITO_LOJA',
+      actionType: input.type === 'credito' ? 'CRIADO' : 'BAIXA',
+      entity: 'storeCredits',
+      targetLabel: input.clientName,
+      summary: `${input.type.toUpperCase()} em loja de R$ ${input.amountBRL.toFixed(2)} para ${input.clientName}.`,
+    });
+  };
+
+  const handleIssueGiftCard = async (input: {
+    code: string;
+    initialAmountBRL: number;
+    recipientName: string;
+    purchaserName: string;
+    expiresAt: string;
+  }) => {
+    const card: GiftCardRecord = {
+      id: makeLocalId('gfc'),
+      ownerId: activeUid,
+      code: input.code.trim().toUpperCase(),
+      initialAmountBRL: input.initialAmountBRL,
+      balanceBRL: input.initialAmountBRL,
+      recipientName: input.recipientName.trim(),
+      purchaserName: input.purchaserName.trim(),
+      expiresAt: input.expiresAt,
+      status: 'ativo',
+      createdAt: new Date().toISOString(),
+    };
+    updateLocalDb((prev) => ({ ...prev, giftCards: [card, ...prev.giftCards] }));
+    await logAudit({
+      action: 'EMITIR_VALE_PRESENTE',
+      actionType: 'CRIADO',
+      entity: 'giftCards',
+      targetLabel: card.code,
+      summary: `Vale-presente ${card.code} emitido no valor de R$ ${card.initialAmountBRL.toFixed(2)} para ${card.recipientName || 'Portador'}.`,
+    });
+  };
+
+  const handleCreateWishlistItem = async (input: {
+    clientId: string;
+    clientName: string;
+    clientWhatsapp: string;
+    desiredBrand: string;
+    desiredDescription: string;
+    desiredSize: string;
+    desiredColor: string;
+  }) => {
+    const item: WishlistItem = {
+      id: makeLocalId('wsh'),
+      ownerId: activeUid,
+      ...input,
+      notifiedOnRestock: false,
+      createdAt: new Date().toISOString(),
+    };
+    updateLocalDb((prev) => ({ ...prev, wishlistItems: [item, ...prev.wishlistItems] }));
+  };
+
+  const handleMarkWishlistNotified = async (wishlistId: string) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      wishlistItems: prev.wishlistItems.map((w) =>
+        w.id === wishlistId ? { ...w, notifiedOnRestock: true } : w
+      ),
+    }));
+  };
+
+  const handleUpdateClientLgpd = async (
+    client: BoutiqueClient,
+    patch: {
+      lgpdOptInWhatsapp: boolean;
+      lgpdOptInEmail: boolean;
+      lgpdConsentDate?: string;
+      lgpdRetentionUntil?: string;
+      anonymize?: boolean;
+    }
+  ) => {
+    const updatedFields: Partial<BoutiqueClient> = patch.anonymize
+      ? {
+          name: `Cliente Anonimizada #${client.recordCode || client.id.slice(-4)}`,
+          cpfCnpj: '',
+          whatsapp: '',
+          email: '',
+          address: '',
+          birthDate: '',
+          measurements: '',
+          notes: 'Dados pessoais anonimizados a pedido LGPD.',
+          status: 'inativo',
+          lgpdOptInWhatsapp: false,
+          lgpdOptInEmail: false,
+          lgpdConsentDate: todayISO(),
+        }
+      : {
+          lgpdOptInWhatsapp: patch.lgpdOptInWhatsapp,
+          lgpdOptInEmail: patch.lgpdOptInEmail,
+          lgpdConsentDate: patch.lgpdConsentDate || todayISO(),
+          lgpdRetentionUntil: patch.lgpdRetentionUntil || client.lgpdRetentionUntil || '',
+        };
+    updateLocalDb((prev) => ({
+      ...prev,
+      clients: prev.clients.map((c) => (c.id === client.id ? { ...c, ...updatedFields } : c)),
+    }));
+    await logAudit({
+      action: patch.anonymize ? 'ANONIMIZAR_CLIENTE_LGPD' : 'ATUALIZAR_LGPD_CLIENTE',
+      actionType: patch.anonymize ? 'EXCLUIDO' : 'ATUALIZADO',
+      entity: 'clients',
+      entityId: client.id,
+      targetLabel: client.name,
+      summary: patch.anonymize
+        ? `Dados pessoais da ficha ${client.recordCode} anonimizados conforme LGPD.`
+        : `Preferências LGPD atualizadas para ${client.name}.`,
+      status: patch.anonymize ? 'alerta' : 'sucesso',
+    });
+  };
+
+  const handleRequestApproval = async (
+    input: Omit<ApprovalRequest, 'id' | 'ownerId' | 'status' | 'createdAt'>
+  ) => {
+    const req: ApprovalRequest = {
+      id: makeLocalId('apr'),
+      ownerId: activeUid,
+      ...input,
+      status: 'pendente',
+      createdAt: new Date().toISOString(),
+    };
+    updateLocalDb((prev) => ({ ...prev, approvalRequests: [req, ...prev.approvalRequests] }));
+    await logAudit({
+      action: 'SOLICITAR_ALCADA_APROVACAO',
+      actionType: 'APROVACAO',
+      entity: 'approvalRequests',
+      targetLabel: input.summary,
+      summary: `Solicitação de alçada (${input.requestType}) enviada por ${input.requestedByName}: ${input.summary}.`,
+      status: 'alerta',
+    });
+  };
+
+  const handleResolveApproval = async (approvalId: string, decision: 'aprovado' | 'rejeitado') => {
+    const target = approvalRequests.find((a) => a.id === approvalId);
+    updateLocalDb((prev) => ({
+      ...prev,
+      approvalRequests: prev.approvalRequests.map((a) =>
+        a.id === approvalId
+          ? {
+              ...a,
+              status: decision,
+              reviewedBy: operatorEmail,
+              reviewedAt: new Date().toISOString(),
+            }
+          : a
+      ),
+    }));
+    await logAudit({
+      action: decision === 'aprovado' ? 'APROVAR_ALCADA' : 'REJEITAR_ALCADA',
+      actionType: decision === 'aprovado' ? 'APROVACAO' : 'BLOQUEIO',
+      entity: 'approvalRequests',
+      entityId: approvalId,
+      targetLabel: target?.summary || approvalId,
+      summary: `Solicitação "${target?.requestType || approvalId}" marcada como ${decision.toUpperCase()} pela gestão.`,
+      status: decision === 'aprovado' ? 'sucesso' : 'alerta',
+    });
+  };
+
+  const handleCreatePromoCampaign = async (input: Omit<PromoCampaign, 'id' | 'ownerId'>) => {
+    const camp: PromoCampaign = {
+      id: makeLocalId('prm'),
+      ownerId: activeUid,
+      ...input,
+    };
+    updateLocalDb((prev) => ({ ...prev, promoCampaigns: [camp, ...prev.promoCampaigns] }));
+  };
+
+  const handleTogglePromoCampaign = async (campaignId: string, active: boolean) => {
+    updateLocalDb((prev) => ({
+      ...prev,
+      promoCampaigns: prev.promoCampaigns.map((c) => (c.id === campaignId ? { ...c, active } : c)),
+    }));
+  };
+
+  const handleApplyRestoredState = async (
+    nextState: LocalBoutiqueState,
+    report: BackupRestoreReport
+  ) => {
+    const auditEntry = buildLocalAuditEntry(activeUid || 'workspace_boutique', {
+      actorName: operatorDisplayName,
+      actorEmail: operatorEmail,
+      actorRole: activeRole,
+      action: 'RESTAURAR_BACKUP_COFRE',
+      actionType: 'APROVACAO',
+      entity: 'backup',
+      summary: `Restauração (${report.mode}) aplicada com ${report.totalAfterRecords} registro(s). Snapshot rollback: ${report.rollbackSnapshotId}.`,
+      status: 'sucesso',
+    });
+    const finalState: LocalBoutiqueState = {
+      ...normalizeLocalBoutiqueState(
+        nextState,
+        activeUid || 'workspace_boutique',
+        operatorEmail,
+        operatorDisplayName
+      ),
+      auditLogs: [auditEntry, ...nextState.auditLogs].slice(0, 400),
+    };
+    saveLocalBoutiqueState(finalState);
+    hydrateFromBoutiqueState(finalState);
+    setLastRollbackMeta(getLastRollbackSnapshotMeta(backupScopeId));
+    if (operatorSession?.authMode === 'workspace_local') {
+      await saveWorkspaceStateRemote(finalState as unknown as Record<string, unknown>);
+    }
+  };
+
+  const handleRollbackLastRestore = async () => {
+    const snapshot = loadRollbackSnapshotState(backupScopeId);
+    if (!snapshot) {
+      throw new Error('Nenhum ponto de rollback pré-restauração encontrado.');
+    }
+    const auditEntry = buildLocalAuditEntry(activeUid || 'workspace_boutique', {
+      actorName: operatorDisplayName,
+      actorEmail: operatorEmail,
+      actorRole: activeRole,
+      action: 'ROLLBACK_BACKUP_ANTERIOR',
+      actionType: 'ESTORNO',
+      entity: 'backup',
+      summary: `Estado revertido ao snapshot automático "${snapshot.id}" (${snapshot.reason}).`,
+      status: 'alerta',
+    });
+    const rolled: LocalBoutiqueState = {
+      ...normalizeLocalBoutiqueState(
+        snapshot.state,
+        activeUid || 'workspace_boutique',
+        operatorEmail,
+        operatorDisplayName
+      ),
+      auditLogs: [auditEntry, ...(snapshot.state.auditLogs || [])].slice(0, 400),
+    };
+    saveLocalBoutiqueState(rolled);
+    hydrateFromBoutiqueState(rolled);
+    if (operatorSession?.authMode === 'workspace_local') {
+      await saveWorkspaceStateRemote(rolled as unknown as Record<string, unknown>);
+    }
+  };
+
+  const handleSeedSampleFromHub = async () => {
+    setSeeding(true);
+    try {
+      if (user) {
+        await seedSamplePortfolio(user.uid);
+      } else {
+        updateLocalDb((prev) => buildLocalSeedState(prev, activeUid));
+      }
+      await logAudit({
+        action: 'POPULAR_BASE_MODELO',
+        actionType: 'CRIADO',
+        entity: 'sistema',
+        summary: 'Dados modelo da boutique gerados pelo Hub de Backups & Memória.',
+      });
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleClearSampleModel = async (): Promise<number> => {
+    if (!capabilities.canResetModelData) {
+      throw new Error('Somente o proprietário pode limpar os dados modelo.');
+    }
+    const currentSnapshot = buildCurrentBoutiqueState();
+    saveRollbackSnapshot(
+      backupScopeId,
+      currentSnapshot,
+      'Snapshot automático pré-limpeza de dados modelo'
+    );
+    setLastRollbackMeta(getLastRollbackSnapshotMeta(backupScopeId));
+
+    let removedCount = 0;
+    if (user) {
+      removedCount = await clearSamplePortfolio(user.uid);
+    } else {
+      const { nextState, removedCount: localRemoved } = clearSampleModelState(currentSnapshot);
+      removedCount = localRemoved;
+      const auditEntry = buildLocalAuditEntry(activeUid || 'workspace_boutique', {
+        actorName: operatorDisplayName,
+        actorEmail: operatorEmail,
+        actorRole: activeRole,
+        action: 'ZERAR_DADOS_MODELO',
+        actionType: 'EXCLUIDO',
+        entity: 'sistema',
+        summary: `${removedCount} registro(s) de demonstração removidos mantendo os dados reais.`,
+        status: 'alerta',
+      });
+      const finalState: LocalBoutiqueState = {
+        ...normalizeLocalBoutiqueState(
+          nextState,
+          activeUid || 'workspace_boutique',
+          operatorEmail,
+          operatorDisplayName
+        ),
+        auditLogs: [auditEntry, ...nextState.auditLogs].slice(0, 400),
+      };
+      saveLocalBoutiqueState(finalState);
+      hydrateFromBoutiqueState(finalState);
+      if (operatorSession?.authMode === 'workspace_local') {
+        await saveWorkspaceStateRemote(finalState as unknown as Record<string, unknown>);
+      }
+    }
+    if (user) {
+      await logAudit({
+        action: 'ZERAR_DADOS_MODELO',
+        actionType: 'EXCLUIDO',
+        entity: 'sistema',
+        summary: `${removedCount} registro(s) modelo removidos com preservação da base real.`,
+        status: 'alerta',
+      });
+    }
+    return removedCount;
+  };
+
+  const handleResetAllSandbox = async (): Promise<void> => {
+    if (!capabilities.canResetModelData) {
+      throw new Error('Somente o proprietário pode zerar a base completa de testes.');
+    }
+    const currentSnapshot = buildCurrentBoutiqueState();
+    saveRollbackSnapshot(
+      backupScopeId,
+      currentSnapshot,
+      'Snapshot automático antes de zerar sandbox completa'
+    );
+    setLastRollbackMeta(getLastRollbackSnapshotMeta(backupScopeId));
+
+    if (user) {
+      await clearSamplePortfolio(user.uid);
+      await logAudit({
+        action: 'ZERAR_DADOS_MODELO',
+        actionType: 'EXCLUIDO',
+        entity: 'sistema',
+        summary: 'Dados modelo removidos da base em nuvem.',
+        status: 'alerta',
+      });
+      return;
+    }
+
+    const blank = buildCleanBlankBoutiqueState(currentSnapshot);
+    const auditEntry = buildLocalAuditEntry(activeUid || 'workspace_boutique', {
+      actorName: operatorDisplayName,
+      actorEmail: operatorEmail,
+      actorRole: activeRole,
+      action: 'LIMPAR_SANDBOX_TOTAL',
+      actionType: 'EXCLUIDO',
+      entity: 'sistema',
+      summary: 'Sandbox local zerada para início em produção limpa (rollback salvo automaticamente).',
+      status: 'alerta',
+    });
+    const finalState: LocalBoutiqueState = {
+      ...blank,
+      auditLogs: [auditEntry, ...blank.auditLogs].slice(0, 400),
+    };
+    saveLocalBoutiqueState(finalState);
+    hydrateFromBoutiqueState(finalState);
+    if (operatorSession?.authMode === 'workspace_local') {
+      await saveWorkspaceStateRemote(finalState as unknown as Record<string, unknown>);
+    }
   };
 
   if (!authReady) {
@@ -1381,6 +2847,7 @@ function AppContent() {
     return (
       <AuthGate
         onSignIn={handleSignIn}
+        onWorkspaceAuthenticated={handleWorkspaceAuthenticated}
         loading={authLoading}
         error={authError}
       />
@@ -1464,6 +2931,7 @@ function AppContent() {
           icon: <Award className="w-4 h-4" />,
         },
         { id: 'attendance', label: 'Ponto & Banco de Horas', icon: <Clock3 className="w-4 h-4" /> },
+        { id: 'backup_vault', label: 'Backups, Memória & Dados', icon: <HardDrive className="w-4 h-4" /> },
         { id: 'governance', label: 'Mestre, Cofre & Auditoria', icon: <ShieldCheck className="w-4 h-4" /> },
       ],
     },
@@ -1472,9 +2940,27 @@ function AppContent() {
   const handleStockAdjustment = async (
     product: BoutiqueProduct,
     delta: number,
-    reason: string
+    reason: string,
+    movementType: StockMovementType = 'ajuste',
+    relatedRef = ''
   ) => {
     const cleanReason = validateStockAdjustment(delta, reason);
+    const currentProduct = products.find((item) => item.id === product.id);
+    if (!currentProduct) throw new Error('A peça não existe mais no catálogo.');
+    const nextQty = getAdjustedStockQuantity(currentProduct.stockQty, delta);
+    const movEntry = createStockMovementEntry({
+      ownerId: activeUid || 'workspace_boutique',
+      product: currentProduct,
+      movementType,
+      quantityDelta: delta,
+      balanceBefore: currentProduct.stockQty,
+      balanceAfter: nextQty,
+      operatorName: operatorDisplayName || 'Operadora',
+      operatorEmail,
+      reason: cleanReason,
+      relatedRef,
+    });
+
     if (user) {
       await adjustProductStock(user.uid, product.id, delta, reason);
       await logAudit({
@@ -1483,34 +2969,31 @@ function AppContent() {
         entity: 'products',
         entityId: product.id,
         targetLabel: product.name,
-        summary: `Estoque de "${product.name}" ajustado.`,
+        summary: `Estoque de "${product.name}" ajustado (${currentProduct.stockQty} → ${nextQty}).`,
         details: `Motivo: ${cleanReason}; variação: ${delta > 0 ? '+' : ''}${delta}.`,
       });
       return;
     }
 
-    const currentProduct = products.find((item) => item.id === product.id);
-    if (!currentProduct) throw new Error('A peça não existe mais no catálogo.');
-    const nextQty = getAdjustedStockQuantity(currentProduct.stockQty, delta);
-    const auditPayload = {
+    const auditEntry = buildLocalAuditEntry(activeUid || 'workspace_boutique', {
       actorName: operatorDisplayName || 'Operador Boutique',
       actorEmail: operatorEmail,
       actorRole: activeRole,
       action: 'AJUSTAR_ESTOQUE',
-      actionType: delta < 0 ? 'BAIXA' as const : 'CRIADO' as const,
+      actionType: delta < 0 ? ('BAIXA' as const) : ('CRIADO' as const),
       entity: 'products',
       entityId: product.id,
       targetLabel: currentProduct.name,
       summary: `Estoque de "${currentProduct.name}" ajustado de ${currentProduct.stockQty} para ${nextQty}.`,
       details: `Motivo: ${cleanReason}; variação: ${delta > 0 ? '+' : ''}${delta}.`,
       status: 'sucesso' as const,
-    };
-    const auditEntry = buildLocalAuditEntry(activeUid, auditPayload);
+    });
     updateLocalDb((prev) => ({
       ...prev,
       products: prev.products.map((item) =>
         item.id === product.id ? { ...item, stockQty: nextQty } : item
       ),
+      stockMovements: [movEntry, ...prev.stockMovements],
       auditLogs: [auditEntry, ...prev.auditLogs].slice(0, 400),
     }));
   };
@@ -1697,6 +3180,30 @@ function AppContent() {
               consignments={scopedConsignments}
               onNavigateTab={(tab) => setActiveTab(tab)}
             />
+            {pwaInstallPrompt && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await pwaInstallPrompt.prompt();
+                  const choice = await pwaInstallPrompt.userChoice;
+                  if (choice.outcome === 'accepted') {
+                    setPwaInstallPrompt(null);
+                  }
+                }}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-300 bg-[#18181B] border border-emerald-500/40 hover:border-emerald-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Instalar App
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCopilotOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-300 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Copiloto IA</span>
+            </button>
             <button
               type="button"
               onClick={() => setShortcutsOpen(true)}
@@ -1727,6 +3234,28 @@ function AppContent() {
             </button>
           </div>
         </header>
+
+        {(!isOnline || offlineQueue.length > 0) && (
+          <div className="bg-amber-950/50 border-b border-amber-700/40 px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+            <span className="inline-flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              {!isOnline
+                ? `Modo offline ativo — operações salvas localmente (${offlineQueue.length} pendente(s) de sincronização).`
+                : `${offlineQueue.length} ação(ões) offline aguardando sincronização com a loja.`}
+            </span>
+            {isOnline && offlineQueue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleSyncOfflineQueue()}
+                disabled={syncingOffline}
+                className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500 text-black font-semibold rounded-lg text-[11px] hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingOffline ? 'animate-spin' : ''}`} />
+                {syncingOffline ? 'Sincronizando...' : 'Sincronizar Fila Offline'}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Sub-Header Filter Bar (Vendedora Only, Role Switcher, Theme Toggle, PIN Lock, Settings) */}
         <TopBarFilters
@@ -1808,6 +3337,7 @@ function AppContent() {
                   storeMonthlyHours={storeMonthlyHours}
                   appointmentsCount={scopedAppointments.length}
                   completedAppointmentsCount={completedAppointmentsCount}
+                  clients={scopedClients}
                   seeding={seeding}
                   onSeedSample={async () => {
                     setSeeding(true);
@@ -1866,6 +3396,8 @@ function AppContent() {
                 <SellersAndRoomsView
                   sellers={sellers}
                   sellerPerformance={sellerPerformance}
+                  returnExchanges={salesReturns}
+                  salesRecords={saleRecords}
                   canManageSellers={capabilities.canManageSellersAndGoals}
                   onCreateSeller={async (input) => {
                     if (sellers.length >= MAX_BOUTIQUE_SELLERS) {
@@ -1932,8 +3464,8 @@ function AppContent() {
 
               {activeTab === 'catalog' && (
                 <CatalogSalesView
-                  products={capabilities.canViewCostData ? products : []}
-                  inventoryMetrics={inventoryMetrics}
+                  products={products}
+                  inventoryMetrics={dashboardInventoryMetrics}
                   stockRows={stockRows}
                   clients={scopedClients}
                   accounts={accounts}
@@ -1947,13 +3479,44 @@ function AppContent() {
                   fixedMonthlyCosts={metrics.fixedCostsTotal}
                   canManageProducts={capabilities.canManageCatalog}
                   canViewCostData={capabilities.canViewCostData}
+                  canProcessReturns={capabilities.canProcessReturns}
+                  maxDiscountPercent={capabilities.maxDiscountPercent}
+                  operatorRole={activeRole}
+                  operatorName={operatorDisplayName}
+                  salesRecords={saleRecords}
+                  returnExchanges={salesReturns}
+                  reservations={stockReservations}
+                  productKits={productKits}
+                  promoCampaigns={promoCampaigns}
+                  storeCredits={storeCredits}
+                  giftCards={giftCards}
+                  businessName={businessName}
                   onCreateProduct={async (input) => {
-                    if (user) {
-                      await createProduct(user.uid, input);
-                    } else {
+                    const prodId = user
+                      ? await createProduct(user.uid, input)
+                      : makeLocalId('prd');
+                    if (!user) {
+                      const createdProd: BoutiqueProduct = { id: prodId, ownerId: activeUid, ...input };
+                      const mov =
+                        input.stockQty > 0
+                          ? [
+                              createStockMovementEntry({
+                                ownerId: activeUid,
+                                product: createdProd,
+                                movementType: 'compra',
+                                quantityDelta: input.stockQty,
+                                balanceBefore: 0,
+                                balanceAfter: input.stockQty,
+                                operatorName: operatorDisplayName,
+                                operatorEmail,
+                                reason: 'Cadastro inicial de peça no catálogo',
+                              }),
+                            ]
+                          : [];
                       updateLocalDb((prev) => ({
                         ...prev,
-                        products: [{ id: makeLocalId('prd'), ownerId: activeUid, ...input }, ...prev.products],
+                        products: [createdProd, ...prev.products],
+                        stockMovements: [...mov, ...prev.stockMovements],
                       }));
                     }
                     await logAudit({
@@ -2026,17 +3589,118 @@ function AppContent() {
                   onAdjustStock={handleStockAdjustment}
                   onRecordSale={async (input) => {
                     const prepared = prepareBoutiqueSale(input, activeUid);
+                    const saleCode = `VND-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${String(saleRecords.length + 1).padStart(3, '0')}`;
                     if (user) {
                       await recordBoutiqueSale(user.uid, input);
                     } else {
                       const today = todayISO();
+                      const nowIso = new Date().toISOString();
                       const finalTotal = prepared.finalTotal;
                       const summaryText = prepared.summaryText;
                       updateLocalDb((prev) => {
+                        const newMovs: StockMovementEntry[] = [];
                         const updatedProducts = prev.products.map((p) => {
                           const sold = prepared.items.find((i) => i.product.id === p.id);
-                          return sold ? { ...p, stockQty: p.stockQty - sold.quantity } : p;
+                          if (!sold) return p;
+                          const afterQty = Math.max(0, p.stockQty - sold.quantity);
+                          newMovs.push(
+                            createStockMovementEntry({
+                              ownerId: activeUid,
+                              product: p,
+                              movementType: 'venda',
+                              quantityDelta: -sold.quantity,
+                              balanceBefore: p.stockQty,
+                              balanceAfter: afterQty,
+                              operatorName: operatorDisplayName,
+                              operatorEmail,
+                              reason: `Venda PDV ${saleCode} (${input.clientName})`,
+                              relatedRef: saleCode,
+                            })
+                          );
+                          return { ...p, stockQty: afterQty };
                         });
+
+                        const openShift = prev.cashShifts.find((s) => s.status === 'aberto');
+                        const saleRecord: SaleTransactionRecord = {
+                          id: makeLocalId('vnd'),
+                          ownerId: activeUid,
+                          saleCode,
+                          saleDate: todayISO(),
+                          createdAt: nowIso,
+                          clientId: input.clientId || '',
+                          clientName: input.clientName,
+                          clientDocument: input.clientDocument,
+                          clientPhone: input.clientPhone,
+                          sellerName: input.sellerName || operatorDisplayName,
+                          paymentMethod: input.paymentMethod,
+                          accountId: input.accountId,
+                          shiftId: openShift?.id,
+                          items: prepared.items.map((it) => ({
+                            productId: it.product.id,
+                            sku: it.product.sku,
+                            name: it.product.name,
+                            brand: it.product.brand || 'Boutique',
+                            size: it.product.size,
+                            color: it.product.color,
+                            quantity: it.quantity,
+                            unitPrice: it.unitPrice,
+                            unitCost: it.product.avgCostPrice ?? it.product.costPrice ?? 0,
+                          })),
+                          subtotalBRL: prepared.subtotal,
+                          discountBRL: prepared.discount,
+                          storeCreditUsedBRL: prepared.storeCreditUsedBRL,
+                          giftCardUsedBRL: prepared.giftCardUsedBRL,
+                          finalTotalBRL: prepared.finalTotal,
+                          estimatedCostBRL: prepared.estimatedCostBRL,
+                          estimatedFeesAndCommissionBRL: prepared.estimatedFeesAndCommissionBRL,
+                          estimatedNetProfitBRL: prepared.estimatedNetProfitBRL,
+                          status: 'concluida',
+                          notes: input.notes,
+                        };
+
+                        const nextCredits =
+                          prepared.storeCreditUsedBRL > 0
+                            ? [
+                                {
+                                  id: makeLocalId('crd'),
+                                  ownerId: activeUid,
+                                  clientId: input.clientId || '',
+                                  clientName: input.clientName,
+                                  type: 'debito' as const,
+                                  amountBRL: prepared.storeCreditUsedBRL,
+                                  originRef: saleCode,
+                                  notes: `Uso em venda PDV ${saleCode}`,
+                                  createdAt: nowIso,
+                                },
+                                ...prev.storeCredits,
+                              ]
+                            : prev.storeCredits;
+
+                        const nextShifts = openShift
+                          ? prev.cashShifts.map((s) => {
+                              if (s.id !== openShift.id) return s;
+                              const cashDelta = input.paymentMethod === 'avista' ? finalTotal : 0;
+                              const pixDelta = input.paymentMethod === 'pix' ? finalTotal : 0;
+                              const debitDelta = input.paymentMethod === 'cartao_debito' ? finalTotal : 0;
+                              const creditDelta = input.paymentMethod === 'cartao' ? finalTotal : 0;
+                              return {
+                                ...s,
+                                expectedCashBRL: Number((s.expectedCashBRL + cashDelta).toFixed(2)),
+                                expectedPixBRL: Number((s.expectedPixBRL + pixDelta).toFixed(2)),
+                                expectedDebitBRL: Number((s.expectedDebitBRL + debitDelta).toFixed(2)),
+                                expectedCreditBRL: Number((s.expectedCreditBRL + creditDelta).toFixed(2)),
+                              };
+                            })
+                          : prev.cashShifts;
+
+                        const pts = Math.floor(prepared.subtotal / 10);
+                        const updatedClients = prev.clients.map((c) =>
+                          (input.clientId && c.id === input.clientId) ||
+                          c.name.trim().toLowerCase() === input.clientName.trim().toLowerCase()
+                            ? { ...c, loyaltyPoints: (c.loyaltyPoints || 0) + pts }
+                            : c
+                        );
+
                         if (input.paymentMethod === 'promissoria') {
                           const noteId = makeLocalId('not');
                           const count = Math.max(1, input.installmentsCount);
@@ -2081,6 +3745,11 @@ function AppContent() {
                           return {
                             ...prev,
                             products: updatedProducts,
+                            clients: updatedClients,
+                            stockMovements: [...newMovs, ...prev.stockMovements],
+                            saleRecords: [saleRecord, ...prev.saleRecords],
+                            storeCredits: nextCredits,
+                            cashShifts: nextShifts,
                             notes: [newNote, ...prev.notes],
                             installments: [...prev.installments, ...newInsts],
                           };
@@ -2090,8 +3759,13 @@ function AppContent() {
                           ownerId: activeUid,
                           type: 'receita',
                           costType: 'variavel',
-                          category: input.paymentMethod === 'cartao' ? 'Venda Cartão Boutique' : 'Venda à Vista Boutique',
-                          description: `Venda Boutique: ${summaryText}; subtotal R$ ${prepared.subtotal.toFixed(2)}; desconto R$ ${prepared.discount.toFixed(2)}`,
+                          category:
+                            input.paymentMethod === 'cartao' || input.paymentMethod === 'cartao_debito'
+                              ? 'Venda Cartão Boutique'
+                              : input.paymentMethod === 'pix'
+                                ? 'Venda Pix Boutique'
+                                : 'Venda à Vista Boutique',
+                          description: `Venda ${saleCode}: ${summaryText}; subtotal R$ ${prepared.subtotal.toFixed(2)}; desconto R$ ${prepared.discount.toFixed(2)}`,
                           counterparty: input.clientName,
                           sellerName: input.sellerName,
                           accountId: input.accountId,
@@ -2105,6 +3779,11 @@ function AppContent() {
                         return {
                           ...prev,
                           products: updatedProducts,
+                          clients: updatedClients,
+                          stockMovements: [...newMovs, ...prev.stockMovements],
+                          saleRecords: [saleRecord, ...prev.saleRecords],
+                          storeCredits: nextCredits,
+                          cashShifts: nextShifts,
                           transactions: [newTx, ...prev.transactions],
                         };
                       });
@@ -2113,27 +3792,51 @@ function AppContent() {
                       action: 'VENDA_PDV',
                       actionType: 'CRIADO',
                       entity: 'sales',
-                      targetLabel: input.clientName,
-                      summary: `Venda PDV (${input.paymentMethod}) para ${input.clientName}: subtotal R$ ${prepared.subtotal.toFixed(2)}, desconto R$ ${prepared.discount.toFixed(2)}, total R$ ${prepared.finalTotal.toFixed(2)}.`,
+                      targetLabel: `${saleCode} · ${input.clientName}`,
+                      summary: `Venda PDV ${saleCode} (${input.paymentMethod}) para ${input.clientName}: subtotal R$ ${prepared.subtotal.toFixed(2)}, desconto R$ ${prepared.discount.toFixed(2)}, líquido R$ ${prepared.finalTotal.toFixed(2)}.`,
                       details: prepared.summaryText,
                     });
                   }}
+                  onRecordReturnExchange={handleRecordReturnExchange}
+                  onCreateReservation={handleCreateReservation}
+                  onRequestApproval={handleRequestApproval}
+                  onCreatePromoCampaign={handleCreatePromoCampaign}
+                  onTogglePromoCampaign={handleTogglePromoCampaign}
                 />
               )}
 
               {activeTab === 'stock' && (
                 <StockControlView
                   products={products}
-                  inventoryMetrics={inventoryMetrics}
+                  inventoryMetrics={dashboardInventoryMetrics}
                   stockRows={stockRows}
                   notes={scopedNotes}
                   transactions={scopedTransactions}
                   appointments={scopedAppointments}
+                  clients={scopedClients}
+                  stockMovements={stockMovements}
+                  suppliers={suppliers}
+                  purchaseOrders={purchaseOrders}
+                  reservations={stockReservations}
+                  productKits={productKits}
+                  physicalCounts={physicalCounts}
+                  businessName={businessName}
                   canViewCostData={capabilities.canViewCostData}
                   canManageProducts={capabilities.canManageCatalog}
+                  canManagePurchases={capabilities.canManagePurchases}
                   onAdjustStock={handleStockAdjustment}
                   onOpenBarcodeLookup={() => setStockScannerOpen(true)}
                   onOpenImportProducts={() => setActiveTab('import')}
+                  onCreateSupplier={handleCreateSupplier}
+                  onCreatePurchaseOrder={handleCreatePurchaseOrder}
+                  onReceivePurchaseOrder={handleReceivePurchaseOrder}
+                  onStartPhysicalCount={handleStartPhysicalCount}
+                  onUpdatePhysicalCountItem={handleUpdatePhysicalCountItem}
+                  onApplyPhysicalCount={handleApplyPhysicalCount}
+                  onCreateReservation={handleCreateReservation}
+                  onUpdateReservationStatus={handleUpdateReservationStatus}
+                  onCreateProductKit={handleCreateProductKit}
+                  onToggleProductKit={handleToggleProductKit}
                 />
               )}
 
@@ -2147,11 +3850,28 @@ function AppContent() {
                   appointments={scopedAppointments}
                   consignments={scopedConsignments}
                   transactions={scopedTransactions}
+                  saleRecords={saleRecords}
+                  salesReturns={salesReturns}
+                  quotes={scopedQuotes}
+                  legalTerms={scopedLegalTerms}
+                  lookbooks={scopedLookbooks}
+                  stockReservations={stockReservations}
                   whatsappLogs={scopedWhatsappLogs}
+                  products={products}
+                  storeCredits={storeCredits}
+                  giftCards={giftCards}
+                  wishlistItems={wishlistItems}
                   sellersList={scopedSellersList}
                   clientSummaries={clientSummaries}
                   clientScores={clientScoresResult.byNameMap}
                   canDeleteCriticalRecords={capabilities.canDeleteCriticalRecords}
+                  canViewSensitiveClientPii={capabilities.canViewSensitiveClientPii}
+                  onAddStoreCredit={handleAddStoreCredit}
+                  onIssueGiftCard={handleIssueGiftCard}
+                  onCreateWishlistItem={handleCreateWishlistItem}
+                  onMarkWishlistNotified={handleMarkWishlistNotified}
+                  onUpdateClientLgpd={handleUpdateClientLgpd}
+                  onOpenAppointmentsForClient={() => setActiveTab('appointments')}
                   onCreateClient={async (input) => {
                     let clientId: string;
                     if (user) {
@@ -2994,12 +4714,25 @@ function AppContent() {
                 />
               )}
 
-              {activeTab === 'accounts' && capabilities.canManageCostsAndDre && (
+              {activeTab === 'accounts' && (capabilities.canManageCostsAndDre || capabilities.canOperateCashRegister) && (
                 <AccountsControlView
                   accountBalances={accountBalances}
                   transactions={scopedTransactions}
                   metrics={metrics}
                   efficiencyTips={efficiencyTips}
+                  canOperateCashRegister={capabilities.canOperateCashRegister}
+                  cashShifts={cashShifts}
+                  reconciliations={reconciliations}
+                  recurringEntries={recurringEntries}
+                  salesRecords={saleRecords}
+                  businessName={businessName}
+                  onOpenCashShift={handleOpenCashShift}
+                  onAddCashShiftMovement={handleAddCashShiftMovement}
+                  onCloseCashShift={handleCloseCashShift}
+                  onCreateReconciliation={handleCreateReconciliation}
+                  onCreateRecurringEntry={handleCreateRecurringEntry}
+                  onGenerateRecurringForMonth={handleGenerateRecurringForMonth}
+                  onToggleRecurringEntry={handleToggleRecurringEntry}
                   onCreateAccount={async (input) => {
                     if (user) {
                       await createAccount(user.uid, input);
@@ -3519,6 +5252,10 @@ function AppContent() {
                   appointments={appointments}
                   consignments={consignments}
                   sellers={sellers}
+                  activeSessions={workspaceSessions}
+                  approvalRequests={approvalRequests}
+                  currentStateForBackup={buildCurrentBoutiqueState()}
+                  lastRollbackMeta={lastRollbackMeta}
                   onUpdateProfile={persistProfilePatch}
                   onRecordAudit={async (input) => {
                     await logAudit(input);
@@ -3526,6 +5263,26 @@ function AppContent() {
                   onCreateSellerAccess={handleCreateSellerAccess}
                   onUpdateSellerAccessStatus={handleUpdateSellerAccessStatus}
                   onDeleteSellerAccess={handleDeleteSellerAccess}
+                  onRefreshSessions={
+                    operatorSession?.authMode === 'workspace_local'
+                      ? async () => {
+                          const list = await fetchWorkspaceSessions();
+                          setWorkspaceSessions(list);
+                        }
+                      : undefined
+                  }
+                  onRevokeSession={
+                    operatorSession?.authMode === 'workspace_local'
+                      ? async (sessionId) => {
+                          await revokeWorkspaceSession(sessionId);
+                          const list = await fetchWorkspaceSessions();
+                          setWorkspaceSessions(list);
+                        }
+                      : undefined
+                  }
+                  onResolveApproval={handleResolveApproval}
+                  onApplyRestoredState={handleApplyRestoredState}
+                  onRollbackLastRestore={handleRollbackLastRestore}
                   onQueryAuditLogsRange={
                     user
                       ? (startDateStr, endDateStr) =>
@@ -3541,6 +5298,60 @@ function AppContent() {
                   onLockNow={handleSecureLock}
                 />
               )}
+
+              {activeTab === 'backup_vault' && capabilities.canAccessBackupHub && (
+                <BackupsMemoryHubView
+                  businessName={businessName}
+                  userEmail={operatorEmail}
+                  operatorName={operatorDisplayName}
+                  activeRoleLabel={getRoleDisplayLabel(activeRole)}
+                  isMasterAccount={isMasterSession}
+                  canExportCriticalBackups={capabilities.canExportCriticalBackups}
+                  canResetModelData={capabilities.canResetModelData}
+                  canManageBackupAndAudit={capabilities.canManageBackupAndAudit}
+                  canViewCostData={capabilities.canViewCostData}
+                  profile={profile}
+                  diagnostic={diagnostic}
+                  metrics={metrics}
+                  inventoryMetrics={dashboardInventoryMetrics}
+                  clients={capabilities.canViewSensitiveClientPii ? clients : scopedClients}
+                  products={products}
+                  notes={capabilities.canViewCostData ? notes : scopedNotes}
+                  installments={capabilities.canViewCostData ? computedInstallments : scopedInstallments}
+                  accounts={capabilities.canViewCostData ? accounts : []}
+                  transactions={capabilities.canViewCostData ? transactions : scopedTransactions}
+                  appointments={capabilities.canViewCostData ? appointments : scopedAppointments}
+                  consignments={capabilities.canViewCostData ? consignments : scopedConsignments}
+                  sellers={sellers}
+                  clientSummaries={clientSummaries}
+                  alerts30to45={alerts30to45}
+                  alertMinDays={alertMinDays}
+                  alertMaxDays={alertMaxDays}
+                  auditLogs={auditLogs}
+                  currentStateForBackup={buildCurrentBoutiqueState()}
+                  lastRollbackMeta={lastRollbackMeta}
+                  seeding={seeding}
+                  onRecordAudit={async (input) => {
+                    await logAudit(input);
+                  }}
+                  onApplyRestoredState={handleApplyRestoredState}
+                  onRollbackLastRestore={handleRollbackLastRestore}
+                  onSeedSample={handleSeedSampleFromHub}
+                  onClearSampleModel={handleClearSampleModel}
+                  onResetAllSandbox={operatorSession?.authMode === 'workspace_local' ? handleResetAllSandbox : undefined}
+                  onQueryAuditLogsRange={
+                    user
+                      ? (startDateStr, endDateStr) =>
+                          queryAuditLogsByDateRange({
+                            uid: user.uid,
+                            startDateStr,
+                            endDateStr,
+                          })
+                      : undefined
+                  }
+                  onNavigateTab={(tab) => setActiveTab(tab)}
+                />
+              )}
             </>
           )}
         </main>
@@ -3548,6 +5359,23 @@ function AppContent() {
 
       {/* Modals & Overlays */}
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <AiBoutiqueCopilotDrawer
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        activeTab={activeTab}
+        businessName={businessName}
+        metrics={metrics}
+        clients={scopedClients}
+        products={products}
+        notes={scopedNotes}
+        installments={scopedInstallments}
+        transactions={scopedTransactions}
+        appointments={scopedAppointments}
+        consignments={scopedConsignments}
+        alerts30to45={alerts30to45}
+        onNavigateTab={(tab) => setActiveTab(tab)}
+      />
 
       <BoutiqueSettingsModal
         open={settingsOpen}
@@ -3568,6 +5396,11 @@ function AppContent() {
         open={pinLocked}
         businessName={businessName}
         pinCodeHash={profile?.pinCodeHash || ''}
+        onVerifyServerMasterPin={
+          operatorSession?.authMode === 'workspace_local'
+            ? (pin) => verifyWorkspaceMasterPin(pin)
+            : undefined
+        }
         onUnlock={() => {
           setPinLocked(false);
           if (pendingRoleAfterPin) {
@@ -3624,8 +5457,18 @@ function AppContent() {
           appointments={scopedAppointments}
           consignments={scopedConsignments}
           transactions={scopedTransactions}
+          saleRecords={saleRecords}
+          salesReturns={salesReturns}
+          quotes={scopedQuotes}
+          legalTerms={scopedLegalTerms}
+          lookbooks={scopedLookbooks}
+          stockReservations={stockReservations}
           whatsappLogs={scopedWhatsappLogs}
           sellersList={scopedSellersList}
+          canViewSensitiveClientPii={capabilities.canViewSensitiveClientPii}
+          storeCredits={storeCredits}
+          giftCards={giftCards}
+          wishlistItems={wishlistItems}
           onClose={() => setOverviewDossierClientName(null)}
           onOpenNewNoteForClient={(client) => {
             setOverviewDossierClientName(null);
@@ -3633,7 +5476,37 @@ function AppContent() {
             setActiveTab('notes');
             setIsNewNoteModalOpen(true);
           }}
+          onOpenConsignmentsForClient={(client) => {
+            setOverviewDossierClientName(null);
+            setPrefillConsignmentClient(client);
+            setActiveTab('consignments');
+          }}
+          onOpenAppointmentsForClient={() => {
+            setOverviewDossierClientName(null);
+            setActiveTab('appointments');
+          }}
           onSaveMeasurements={handleSaveClientMeasurements}
+          onQuickUpdateClient={async (clientId, input) => {
+            if (user) {
+              await updateClient(clientId, input);
+            } else {
+              updateLocalDb((prev) => ({
+                ...prev,
+                clients: prev.clients.map((c) => (c.id === clientId ? { ...c, ...input } : c)),
+              }));
+            }
+            await logAudit({
+              action: 'ATUALIZAR_CLIENTE',
+              actionType: 'ATUALIZADO',
+              entity: 'clients',
+              entityId: clientId,
+              targetLabel: input.name,
+              summary: `Cadastro de "${input.name}" atualizado diretamente no Dossiê 360° (status: ${input.status}).`,
+            });
+          }}
+          onAddStoreCredit={handleAddStoreCredit}
+          onCreateWishlistItem={handleCreateWishlistItem}
+          onUpdateClientLgpd={handleUpdateClientLgpd}
         />
       )}
     </div>

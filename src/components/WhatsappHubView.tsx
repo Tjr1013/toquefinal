@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
+  Cake,
   CalendarClock,
   CalendarPlus,
   CheckCircle2,
@@ -56,7 +57,7 @@ import {
   requestBrowserNotificationPermission,
   triggerBoutiqueNotification,
 } from '../lib/browserNotifications';
-import { auth } from '../lib/firebase';
+import { getActiveApiAuthToken } from '../lib/workspaceAuthClient';
 
 interface WhatsappHubViewProps {
   clients: BoutiqueClient[];
@@ -131,8 +132,12 @@ export function WhatsappHubView({
   onCreateAppointmentFromWhatsapp,
 }: WhatsappHubViewProps) {
   const [segment, setSegment] = useState<
-    'cobranca' | 'consignado' | 'provador' | 'extrator' | 'campanha' | 'automacao' | 'historico'
+    'cobranca' | 'aniversariantes' | 'consignado' | 'provador' | 'extrator' | 'campanha' | 'automacao' | 'historico'
   >('cobranca');
+  const [birthdayCouponMsg, setBirthdayCouponMsg] = useState(
+    'Preparamos um mimo especial de aniversário com 15% OFF na nova coleção para você escolher seu look perfeito!'
+  );
+  const [lastBatchNoticeAt, setLastBatchNoticeAt] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [autoConfig, setAutoConfig] = useState<NotificationAutomationConfig>(() =>
     loadNotificationAutomationConfig(businessName)
@@ -241,10 +246,51 @@ export function WhatsappHubView({
   const vipAndActiveClients = useMemo(
     () =>
       clients
-        .filter((c) => c.status !== 'inativo' && (Boolean(c.whatsapp.trim()) || Boolean(c.email.trim())))
+        .filter(
+          (c) =>
+            c.status !== 'inativo' &&
+            c.lgpdOptInWhatsapp !== false &&
+            (Boolean(c.whatsapp.trim()) || Boolean(c.email.trim()))
+        )
         .sort((a, b) => (a.status === 'vip' ? -1 : 1) - (b.status === 'vip' ? -1 : 1)),
     [clients]
   );
+
+  const birthdayClients = useMemo(() => {
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth() + 1;
+    const todayDate = new Date(curYear, now.getMonth(), now.getDate());
+    return clients
+      .filter((c) => c.status !== 'inativo' && /^\d{4}-\d{2}-\d{2}$/.test(c.birthDate))
+      .map((c) => {
+        const [by, bm, bd] = c.birthDate.split('-').map(Number);
+        const thisYearBday = new Date(curYear, bm - 1, bd);
+        const diffDays = Math.round((thisYearBday.getTime() - todayDate.getTime()) / 86_400_000);
+        const isCurrentMonth = bm === curMonth;
+        const isSoon = diffDays >= 0 && diffDays <= 7;
+        const ageTurning = Math.max(1, curYear - by);
+        const firstName = c.name.split(' ')[0];
+        const personalizedMessage = `Feliz Aniversário, ${firstName}! A ${businessName} deseja um novo ciclo radiante e cheio de estilo. ${birthdayCouponMsg}`;
+        return {
+          client: c,
+          day: bd,
+          month: bm,
+          diffDays,
+          isToday: diffDays === 0,
+          isCurrentMonth,
+          isSoon,
+          ageTurning,
+          personalizedMessage,
+          alreadyLoggedThisMonth: whatsappLogs.some(
+            (l) =>
+              l.relatedId === `bday-${c.id}-${curYear}-${String(bm).padStart(2, '0')}`
+          ),
+        };
+      })
+      .filter((item) => item.isCurrentMonth || item.isSoon)
+      .sort((a, b) => (a.isToday === b.isToday ? a.day - b.day : a.isToday ? -1 : 1));
+  }, [clients, businessName, birthdayCouponMsg, whatsappLogs]);
 
   const handleSaveAutomation = () => {
     const updated: NotificationAutomationConfig = {
@@ -262,11 +308,10 @@ export function WhatsappHubView({
     setGeneratingAiDraft(true);
     setAiDraftError(null);
     try {
-      const currentUser = auth.currentUser;
-      if (!currentUser) {
+      const idToken = await getActiveApiAuthToken();
+      if (!idToken) {
         throw new Error('Sua sessão expirou. Entre novamente para usar a IA.');
       }
-      const idToken = await currentUser.getIdToken();
       const response = await fetch('/api/ai/generate-communication', {
         method: 'POST',
         headers: {
@@ -457,6 +502,18 @@ export function WhatsappHubView({
         </button>
         <button
           type="button"
+          onClick={() => setSegment('aniversariantes')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            segment === 'aniversariantes'
+              ? 'bg-amber-400 text-black'
+              : 'bg-[#111114] text-amber-300 border border-amber-500/35 hover:border-amber-400'
+          }`}
+        >
+          <Cake className="w-3.5 h-3.5" />
+          Aniversariantes ({birthdayClients.length})
+        </button>
+        <button
+          type="button"
           onClick={() => setSegment('consignado')}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
             segment === 'consignado'
@@ -639,6 +696,139 @@ export function WhatsappHubView({
                 </div>
               );
             })
+          )}
+        </div>
+      )}
+
+      {segment === 'aniversariantes' && (
+        <div className="space-y-4">
+          <div className="bg-[#111114] border border-amber-500/35 rounded-xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
+                  <Cake className="w-4 h-4" />
+                  Lembrete de Aniversariantes do Mês &amp; Próximos 7 Dias ({birthdayClients.length})
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Envie felicitações com mimo/cupom VIP respeitando as preferências LGPD de cada cliente.
+                </p>
+              </div>
+              {birthdayClients.some((b) => b.isToday) && (
+                <span className="text-xs font-semibold text-emerald-400">
+                  {birthdayClients.filter((b) => b.isToday).length} aniversariante(s) hoje!
+                </span>
+              )}
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                Complemento da mensagem (cupom / benefício de aniversário)
+              </label>
+              <input
+                type="text"
+                value={birthdayCouponMsg}
+                onChange={(e) => setBirthdayCouponMsg(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-[#18181B] border border-zinc-700 rounded-lg text-white"
+              />
+            </div>
+          </div>
+
+          {birthdayClients.length === 0 ? (
+            <div className="bg-[#111114] border border-zinc-800 rounded-xl p-10 text-center text-sm text-zinc-400">
+              Nenhuma cliente cadastrada faz aniversário neste mês ou nos próximos 7 dias.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {birthdayClients.map((b) => {
+                const relatedId = `bday-${b.client.id}-${new Date().getFullYear()}-${String(b.month).padStart(2, '0')}`;
+                const waAllowed = b.client.lgpdOptInWhatsapp !== false && Boolean(b.client.whatsapp.trim());
+                const emailAllowed = b.client.lgpdOptInEmail !== false && Boolean(b.client.email.trim());
+                return (
+                  <div
+                    key={b.client.id}
+                    className={`bg-[#111114] border rounded-xl p-4 space-y-2.5 ${
+                      b.isToday ? 'border-amber-400/70' : 'border-zinc-800'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white">{b.client.name}</span>
+                          {b.isToday ? (
+                            <span className="px-2 py-0.5 text-[10px] font-bold uppercase bg-amber-400 text-black rounded">
+                              Aniversário Hoje!
+                            </span>
+                          ) : b.diffDays > 0 && b.diffDays <= 7 ? (
+                            <span className="text-xs font-semibold text-amber-300">
+                              Em {b.diffDays} dia(s) · {String(b.day).padStart(2, '0')}/{String(b.month).padStart(2, '0')}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-zinc-400">
+                              Dia {String(b.day).padStart(2, '0')}/{String(b.month).padStart(2, '0')}
+                            </span>
+                          )}
+                          {b.alreadyLoggedThisMonth && (
+                            <span className="text-[11px] font-semibold text-emerald-400">
+                              Parabéns enviado
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          {b.client.preferredSize || 'Único'} · {b.client.preferredStyle || 'Estilo boutique'} ·{' '}
+                          {!waAllowed && 'Opt-out WhatsApp'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {emailAllowed && (
+                          <a
+                            href={`mailto:${encodeURIComponent(b.client.email)}?subject=${encodeURIComponent(`Feliz Aniversário — ${businessName}`)}&body=${encodeURIComponent(b.personalizedMessage)}`}
+                            onClick={() =>
+                              void onLogDispatch({
+                                clientName: b.client.name,
+                                clientWhatsapp: b.client.whatsapp,
+                                channel: 'email',
+                                recipientEmail: b.client.email,
+                                subject: `Feliz Aniversário — ${businessName}`,
+                                category: 'pos_venda',
+                                message: b.personalizedMessage,
+                                relatedId,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-zinc-100 bg-[#18181B] border border-amber-500/40 rounded-lg"
+                          >
+                            <Mail className="w-3.5 h-3.5 text-amber-400" />
+                            E-mail
+                          </a>
+                        )}
+                        {waAllowed && (
+                          <a
+                            href={buildWhatsappLink(b.client.whatsapp, b.personalizedMessage)}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() =>
+                              void onLogDispatch({
+                                clientName: b.client.name,
+                                clientWhatsapp: b.client.whatsapp,
+                                channel: 'whatsapp',
+                                category: 'pos_venda',
+                                message: b.personalizedMessage,
+                                relatedId,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            WhatsApp
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-xs text-zinc-300 bg-[#18181B] border border-zinc-800/80 rounded-lg p-3">
+                      {b.personalizedMessage}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -1141,26 +1331,33 @@ export function WhatsappHubView({
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {vipAndActiveClients.some((c) => Boolean(c.email.trim())) && (
+                {vipAndActiveClients.some((c) => Boolean(c.email.trim()) && c.lgpdOptInEmail !== false) && (
                   <a
                     href={`mailto:?bcc=${encodeURIComponent(
                       vipAndActiveClients
-                        .filter((c) => Boolean(c.email.trim()))
+                        .filter((c) => Boolean(c.email.trim()) && c.lgpdOptInEmail !== false)
                         .map((c) => c.email.trim())
                         .join(',')
                     )}&subject=${encodeURIComponent(newsSubject)}&body=${encodeURIComponent(campaignMessage.replace(/\{\{cliente\}\}/g, 'Cliente VIP').replace(/\{\{estilo\}\}/g, 'Exclusivo Boutique'))}`}
-                    onClick={() =>
-                      onLogDispatch({
+                    onClick={(e) => {
+                      const nowMs = Date.now();
+                      if (nowMs - lastBatchNoticeAt < 10_000) {
+                        e.preventDefault();
+                        setFeedbackMsg('Aguarde alguns segundos antes de disparar outro lote de e-mails.');
+                        return;
+                      }
+                      setLastBatchNoticeAt(nowMs);
+                      void onLogDispatch({
                         clientName: 'Lista VIP Boutique (E-mail Lote)',
                         clientWhatsapp: '',
                         channel: 'email',
-                        recipientEmail: `${vipAndActiveClients.filter((c) => c.email.trim()).length} destinatárias`,
+                        recipientEmail: `${vipAndActiveClients.filter((c) => c.email.trim() && c.lgpdOptInEmail !== false).length} destinatárias`,
                         subject: newsSubject,
                         category: 'novidades_vip',
                         message: campaignMessage,
                         relatedId: 'batch-email-vip',
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg shrink-0"
                   >
                     <Mail className="w-3.5 h-3.5" />

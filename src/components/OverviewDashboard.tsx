@@ -42,6 +42,7 @@ import {
   AccountBalanceSummary,
   ActiveTab,
   BoutiqueAppointment,
+  BoutiqueClient,
   BoutiqueInventoryMetrics,
   BoutiqueProduct,
   ClientScoreSummary,
@@ -59,6 +60,8 @@ import {
 } from '../types/finance';
 import {
   AgingChartPoint,
+  computeBoutiqueEnterpriseKpis,
+  computeBoutiqueRetailKpis,
   computeMonthBusinessDaysStats,
   formatCompactBRL,
   formatCurrencyBRL,
@@ -99,6 +102,7 @@ interface OverviewDashboardProps {
   storeMonthlyHours?: number;
   appointmentsCount?: number;
   completedAppointmentsCount?: number;
+  clients?: BoutiqueClient[];
   seeding: boolean;
   onSeedSample: () => void;
   onUpdateMonthlyGoal: (goal: number) => Promise<void>;
@@ -141,6 +145,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   storeMonthlyHours = 176,
   appointmentsCount = 0,
   completedAppointmentsCount = 0,
+  clients = [],
   seeding,
   onSeedSample,
   onUpdateMonthlyGoal,
@@ -190,6 +195,25 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const profitPerStoreHour = revenuePerStoreHour - fixedCostPerStoreHour;
   const serviceConversionPct =
     appointmentsCount > 0 ? (completedAppointmentsCount / appointmentsCount) * 100 : 0;
+  const [activeFormulaKpi, setActiveFormulaKpi] = useState<string | null>(null);
+
+  const retailKpis = computeBoutiqueRetailKpis({
+    products,
+    notes,
+    transactions,
+    appointments,
+  });
+  const enterpriseKpis = computeBoutiqueEnterpriseKpis({
+    metrics,
+    inventoryMetrics,
+    retailKpis,
+    clients: [],
+    notes,
+    transactions,
+    quotes: [],
+    consignments: [],
+    storeMonthlyHours: storeHoursSafe,
+  });
 
   const filteredRiskItems = delinquencyRisk.items.filter((item) => {
     if (riskFilter === 'critico') return item.riskLevel === 'critico';
@@ -492,6 +516,36 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
       )}
 
+      {/* Aniversariantes dos Próximos 7 Dias / Mês */}
+      {(() => {
+        const now = new Date();
+        const curMonth = now.getMonth() + 1;
+        const birthdayCount = clients.filter((c) => {
+          const parts = (c.birthDate || '').split('-');
+          if (parts.length < 3) return false;
+          const m = Number(parts[1]);
+          return m === curMonth;
+        }).length;
+        if (birthdayCount === 0) return null;
+        return (
+          <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-amber-200">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>Lembrete de Aniversariantes:</strong> há <strong>{birthdayCount}</strong> cliente(s) fazendo aniversário neste mês para envio de mimo ou cupom VIP.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('whatsapp')}
+              className="px-3.5 py-1.5 font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg whitespace-nowrap"
+            >
+              Enviar Mensagem de Aniversário
+            </button>
+          </div>
+        );
+      })()}
+
       {/* Quick Navigation Pills for Multi-Dashboard Modules */}
       <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <button
@@ -744,6 +798,85 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
       </section>}
+
+      {/* Enterprise Retail KPIs with Interactive Formula Tooltips */}
+      {canViewCostData && (
+        <section className="bg-[#111114] border border-zinc-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-white">Indicadores de Varejo de Moda (Clique para ver fórmula)</span>
+            <span className="text-[11px] text-zinc-400">GMROI · Sell-Through · Giro · Cobertura · Margem · Conversão</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {[
+              {
+                id: 'gmroi',
+                label: 'GMROI',
+                value: `${enterpriseKpis.gmroi.toFixed(2)}x`,
+                formula: 'Lucro Bruto Estimado ÷ Custo Médio do Estoque (retorno sobre cada R$ investido em peças).',
+              },
+              {
+                id: 'sell_through',
+                label: 'Sell-Through',
+                value: `${enterpriseKpis.sellThroughPct.toFixed(1)}%`,
+                formula: 'Peças Vendidas ÷ (Estoque Atual + Peças Vendidas) × 100.',
+              },
+              {
+                id: 'giro',
+                label: 'Giro Estoque',
+                value: `${enterpriseKpis.inventoryTurnover.toFixed(2)}x`,
+                formula: 'CMV Estimado ÷ Custo do Estoque Atual.',
+              },
+              {
+                id: 'cobertura',
+                label: 'Cobertura',
+                value: `${enterpriseKpis.daysInventoryOnHand} dias`,
+                formula: '365 ÷ Giro de Estoque (dias estimados até escoar o estoque atual).',
+              },
+              {
+                id: 'margem',
+                label: 'Margem Real',
+                value: `${formatPercent(metrics.netMarginPct)}`,
+                formula: '(Receita Líquida Recebida − Despesas Totais) ÷ Receita × 100.',
+              },
+              {
+                id: 'conversao',
+                label: 'Conversão VIP',
+                value: `${formatPercent(serviceConversionPct)}`,
+                formula: 'Atendimentos Concluídos ÷ Total de Agendamentos × 100.',
+              },
+            ].map((kpi) => (
+              <button
+                key={kpi.id}
+                type="button"
+                title={kpi.formula}
+                onClick={() => setActiveFormulaKpi(activeFormulaKpi === kpi.id ? null : kpi.id)}
+                className={`text-left bg-[#18181B] border rounded-lg p-3 transition-colors ${
+                  activeFormulaKpi === kpi.id ? 'border-amber-400' : 'border-zinc-800 hover:border-zinc-700'
+                }`}
+              >
+                <span className="text-[11px] text-zinc-400 block">{kpi.label}</span>
+                <span className="font-mono tabular-nums text-sm font-bold text-amber-300 mt-0.5 block">
+                  {kpi.value}
+                </span>
+              </button>
+            ))}
+          </div>
+          {activeFormulaKpi && (
+            <div className="bg-[#18181B] border border-amber-500/30 rounded-lg px-3 py-2 text-xs text-zinc-300">
+              {
+                {
+                  gmroi: 'GMROI = Lucro Bruto Estimado ÷ Custo Médio do Estoque.',
+                  sell_through: 'Sell-Through = Peças Vendidas ÷ (Estoque Atual + Vendidas) × 100.',
+                  giro: 'Giro de Estoque = CMV Estimado ÷ Custo Atual do Estoque.',
+                  cobertura: 'Cobertura em Dias = 365 ÷ Giro de Estoque.',
+                  margem: 'Margem Real = Lucro Líquido Pago ÷ Receita Recebida × 100.',
+                  conversao: 'Conversão VIP = Atendimentos Concluídos ÷ Total de Atendimentos × 100.',
+                }[activeFormulaKpi]
+              }
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Meta Mensal & Diária de Faturamento + Fluxo 3 Meses */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">

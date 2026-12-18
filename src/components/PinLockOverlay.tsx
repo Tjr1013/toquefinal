@@ -7,6 +7,7 @@ interface PinLockOverlayProps {
   businessName: string;
   pinCodeHash: string;
   onUnlock: () => void;
+  onVerifyServerMasterPin?: (pin: string) => Promise<boolean>;
   onEmergencyDisablePin?: () => Promise<void>;
 }
 
@@ -15,6 +16,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
   businessName,
   pinCodeHash,
   onUnlock,
+  onVerifyServerMasterPin,
   onEmergencyDisablePin,
 }) => {
   const [pinValue, setPinValue] = useState('');
@@ -34,8 +36,16 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
     setError(null);
     try {
       const hashed = await hashPinCode(clean);
-      const isProfileMatch = Boolean(pinCodeHash) && hashed === pinCodeHash;
-      if (isProfileMatch) {
+      let isMatch = Boolean(pinCodeHash) && hashed === pinCodeHash;
+      if (!isMatch && onVerifyServerMasterPin) {
+        try {
+          isMatch = await onVerifyServerMasterPin(clean);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'PIN incorreto. Tente novamente.');
+          return;
+        }
+      }
+      if (isMatch) {
         setPinValue('');
         setError(null);
         onUnlock();

@@ -7,6 +7,7 @@ import {
   BoutiqueInventoryMetrics,
   BoutiqueProduct,
   BoutiqueSeller,
+  CashRegisterShift,
   ClientRegistrationRecord,
   ClientScoreSummary,
   ClientSummary,
@@ -18,8 +19,12 @@ import {
   InstallmentComputed,
   MonthlyYoYComparisonPoint,
   PromissoryNote,
+  PurchaseOrder,
+  SaleReturnExchange,
+  SaleTransactionRecord,
   AnnualYearComparisonRow,
 } from '../types/finance';
+import { BackupRestoreReport } from './backupVault';
 import { BoutiqueSecurityDiagnostic } from './auditEngine';
 import { formatCurrencyBRL, formatDateBR, formatPercent, todayISO } from './financeEngine';
 
@@ -878,3 +883,256 @@ export function downloadClientDossierPdf(params: {
   doc.save(filename);
   return filename;
 }
+
+export function downloadSaleReceiptPdf(params: {
+  businessName: string;
+  sale: SaleTransactionRecord;
+}): string {
+  const { businessName, sale } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let y = applyBoutiquePdfHeader(
+    doc,
+    `Comprovante de Venda ${sale.saleCode}`,
+    `Data: ${formatDateBR(sale.saleDate)} · Vendedora: ${sale.sellerName}`,
+    businessName
+  );
+
+  doc.setTextColor(17, 24, 39);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(`Cliente: ${sale.clientName}   |   Pagamento: ${sale.paymentMethod.toUpperCase()}`, 14, y);
+  y += 6;
+
+  autoTable(doc, {
+    startY: y,
+    head: [['SKU', 'Peça', 'Tam / Cor', 'Qtd', 'Unitário', 'Total']],
+    body: sale.items.map((item) => [
+      item.sku,
+      item.name,
+      `${item.size || '-'} · ${item.color || '-'}`,
+      String(item.quantity),
+      formatCurrencyBRL(item.unitPrice),
+      formatCurrencyBRL(item.unitPrice * item.quantity),
+    ]),
+    headStyles: { fillColor: [185, 28, 28], textColor: [255, 255, 255] },
+    styles: { fontSize: 8.5, cellPadding: 2.2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 30) + 8;
+  autoTable(doc, {
+    startY: y,
+    head: [['Resumo Financeiro da Venda', 'Valor']],
+    body: [
+      ['Subtotal das Peças', formatCurrencyBRL(sale.subtotalBRL)],
+      ['Desconto Aplicado', `- ${formatCurrencyBRL(sale.discountBRL)}`],
+      ['Crédito em Loja / Vale Utilizado', `- ${formatCurrencyBRL((sale.storeCreditUsedBRL || 0) + (sale.giftCardUsedBRL || 0))}`],
+      ['Valor Final Líquido', formatCurrencyBRL(sale.finalTotalBRL)],
+    ],
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 9, cellPadding: 2.2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  const filename = `Venda_${sale.saleCode}_${todayISO()}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+export function downloadReturnExchangePdf(params: {
+  businessName: string;
+  record: SaleReturnExchange;
+}): string {
+  const { businessName, record } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let y = applyBoutiquePdfHeader(
+    doc,
+    `Comprovante de ${record.type === 'troca' ? 'Troca' : 'Devolução'} ${record.returnCode}`,
+    `Venda Original: ${record.originalSaleCode} · Operadora: ${record.operatorName}`,
+    businessName
+  );
+
+  doc.setTextColor(17, 24, 39);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text(`Cliente: ${record.clientName} · Resolução: ${record.resolution.toUpperCase()}`, 14, y);
+  y += 6;
+
+  autoTable(doc, {
+    startY: y,
+    head: [['SKU', 'Peça Devolvida', 'Qtd', 'Valor Unit.', 'Estado']],
+    body: record.returnedItems.map((i) => [
+      i.sku,
+      i.productName,
+      String(i.quantity),
+      formatCurrencyBRL(i.unitPrice),
+      i.condition === 'avaria' ? 'AVARIA (Perda)' : 'REVENDA (Devolvido ao Estoque)',
+    ]),
+    headStyles: { fillColor: [185, 28, 28], textColor: [255, 255, 255] },
+    styles: { fontSize: 8.5, cellPadding: 2.2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 30) + 8;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`Total Devolvido: ${formatCurrencyBRL(record.totalReturnedBRL)}`, 14, y);
+  doc.text(`Estorno Proporcional de Comissão (${record.sellerName}): ${formatCurrencyBRL(record.commissionDeductedBRL)}`, 14, y + 6);
+  doc.text(`Motivo: ${record.reason}`, 14, y + 12);
+
+  const filename = `Troca_Devolucao_${record.returnCode}_${todayISO()}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+export function downloadPurchaseOrderPdf(params: {
+  businessName: string;
+  po: PurchaseOrder;
+}): string {
+  const { businessName, po } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let y = applyBoutiquePdfHeader(
+    doc,
+    `Pedido de Compra ${po.poCode}`,
+    `Fornecedor: ${po.supplierName} · Status: ${po.status.toUpperCase()}`,
+    businessName
+  );
+
+  autoTable(doc, {
+    startY: y,
+    head: [['SKU', 'Peça', 'Tam / Cor', 'Pedido', 'Recebido', 'Custo Unit.', 'Subtotal']],
+    body: po.lines.map((l) => [
+      l.sku,
+      l.productName,
+      `${l.size || '-'} · ${l.color || '-'}`,
+      String(l.orderedQty),
+      String(l.receivedQty),
+      formatCurrencyBRL(l.unitCostBRL),
+      formatCurrencyBRL(l.orderedQty * l.unitCostBRL),
+    ]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 8.5, cellPadding: 2.2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 30) + 8;
+  doc.setTextColor(17, 24, 39);
+  doc.setFontSize(9.5);
+  doc.text(`Subtotal Mercadorias: ${formatCurrencyBRL(po.subtotalCostBRL)}`, 14, y);
+  doc.text(`Frete + Extras Rateados: ${formatCurrencyBRL(po.freightCostBRL + po.extraCostsBRL)}`, 14, y + 6);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`Total do Pedido de Compra: ${formatCurrencyBRL(po.totalCostBRL)}`, 14, y + 12);
+
+  const filename = `Pedido_Compra_${po.poCode}_${todayISO()}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+export function downloadCashShiftClosingPdf(params: {
+  businessName: string;
+  shift: CashRegisterShift;
+}): string {
+  const { businessName, shift } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let y = applyBoutiquePdfHeader(
+    doc,
+    `Fechamento de Caixa ${shift.shiftCode}`,
+    `Operadora: ${shift.operatorName} · Abertura: ${shift.openedAt.slice(0, 16).replace('T', ' ')}`,
+    businessName
+  );
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Canal de Recebimento', 'Esperado Sistema', 'Contado Balcão', 'Diferença']],
+    body: [
+      [
+        'Dinheiro (inclui Troco Inicial e Sangrias)',
+        formatCurrencyBRL(shift.expectedCashBRL),
+        formatCurrencyBRL(shift.countedCashBRL),
+        formatCurrencyBRL(shift.countedCashBRL - shift.expectedCashBRL),
+      ],
+      [
+        'Pix Loja',
+        formatCurrencyBRL(shift.expectedPixBRL),
+        formatCurrencyBRL(shift.countedPixBRL),
+        formatCurrencyBRL(shift.countedPixBRL - shift.expectedPixBRL),
+      ],
+      [
+        'Cartão de Débito',
+        formatCurrencyBRL(shift.expectedDebitBRL),
+        formatCurrencyBRL(shift.countedDebitBRL),
+        formatCurrencyBRL(shift.countedDebitBRL - shift.expectedDebitBRL),
+      ],
+      [
+        'Cartão de Crédito',
+        formatCurrencyBRL(shift.expectedCreditBRL),
+        formatCurrencyBRL(shift.countedCreditBRL),
+        formatCurrencyBRL(shift.countedCreditBRL - shift.expectedCreditBRL),
+      ],
+    ],
+    headStyles: { fillColor: [185, 28, 28], textColor: [255, 255, 255] },
+    styles: { fontSize: 8.5, cellPadding: 2.3 },
+    margin: { left: 14, right: 14 },
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y + 30) + 8;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text(`Sangrias & Suprimentos (${shift.movements.length} movimentos)`, 14, y);
+  autoTable(doc, {
+    startY: y + 4,
+    head: [['Data/Hora', 'Tipo', 'Valor', 'Motivo', 'Operadora']],
+    body: shift.movements.length
+      ? shift.movements.map((m) => [
+          m.occurredAt.slice(0, 16).replace('T', ' '),
+          m.type.toUpperCase(),
+          formatCurrencyBRL(m.amountBRL),
+          m.reason,
+          m.operatorName,
+        ])
+      : [['Sem sangrias ou suprimentos neste turno', '-', '-', '-', '-']],
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 8, cellPadding: 2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  const filename = `Fechamento_Caixa_${shift.shiftCode}_${todayISO()}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+
+export function downloadBackupRestoreReportPdf(params: {
+  businessName: string;
+  operatorEmail: string;
+  report: BackupRestoreReport;
+}): string {
+  const { businessName, operatorEmail, report } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let y = applyBoutiquePdfHeader(
+    doc,
+    'Relatório Oficial de Restauração de Backup',
+    `Modo: ${report.mode.toUpperCase()} · Operador: ${operatorEmail}`,
+    businessName
+  );
+
+  doc.setTextColor(17, 24, 39);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Checksum SHA-256 verificado: ${report.checksumSha256}`, 14, y);
+  doc.text(`Snapshot automático de Rollback: ${report.rollbackSnapshotId}`, 14, y + 5.5);
+  y += 12;
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Coleção Restaurada', 'Registros Antes', 'Registros Após Restauração']],
+    body: report.collectionsSummary.map((c) => [c.label, String(c.before), String(c.after)]),
+    headStyles: { fillColor: [24, 24, 27], textColor: [243, 211, 114] },
+    styles: { fontSize: 8.5, cellPadding: 2.2 },
+    margin: { left: 14, right: 14 },
+  });
+
+  const filename = `Relatorio_Restauracao_Backup_${todayISO()}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+

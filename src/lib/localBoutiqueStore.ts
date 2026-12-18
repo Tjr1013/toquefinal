@@ -1,4 +1,6 @@
 import {
+  AcquirerReconciliation,
+  ApprovalRequest,
   AuditActionType,
   AuditLogEntry,
   BoutiqueAppointment,
@@ -9,16 +11,30 @@ import {
   BoutiqueProduct,
   BoutiqueQuote,
   BoutiqueSeller,
+  CashRegisterShift,
   ClientRegistrationRecord,
   FinancialAccount,
   FinancialTransaction,
+  GiftCardRecord,
   Installment,
   MAX_BOUTIQUE_SELLERS,
   NotificationAutomationConfig,
+  PhysicalCountSession,
+  ProductKit,
   PromissoryNote,
+  PromoCampaign,
+  PurchaseOrder,
+  RecurringFinancialEntry,
+  SaleReturnExchange,
+  SaleTransactionRecord,
+  StockMovementEntry,
+  StockReservation,
+  StoreCreditEntry,
+  SupplierRecord,
   UserProfile,
   UserRoleMode,
   WhatsappDispatchLog,
+  WishlistItem,
 } from '../types/finance';
 import { addDaysISO, addMonthsISO, todayISO } from './financeEngine';
 
@@ -42,6 +58,22 @@ export interface LocalBoutiqueState {
   legalTerms: BoutiqueLegalTerm[];
   lookbooks: BoutiqueLookbookItem[];
   consignments: BoutiqueConsignment[];
+  stockMovements: StockMovementEntry[];
+  suppliers: SupplierRecord[];
+  purchaseOrders: PurchaseOrder[];
+  stockReservations: StockReservation[];
+  productKits: ProductKit[];
+  physicalCounts: PhysicalCountSession[];
+  saleRecords: SaleTransactionRecord[];
+  salesReturns: SaleReturnExchange[];
+  cashShifts: CashRegisterShift[];
+  storeCredits: StoreCreditEntry[];
+  giftCards: GiftCardRecord[];
+  wishlistItems: WishlistItem[];
+  approvalRequests: ApprovalRequest[];
+  reconciliations: AcquirerReconciliation[];
+  recurringEntries: RecurringFinancialEntry[];
+  promoCampaigns: PromoCampaign[];
 }
 
 export function makeLocalId(prefix = 'loc'): string {
@@ -73,51 +105,60 @@ export function createDefaultLocalProfile(ownerUid: string, email: string, displ
   };
 }
 
+export function normalizeLocalBoutiqueState(
+  rawState: Partial<LocalBoutiqueState> | null | undefined,
+  ownerUid: string,
+  email: string,
+  displayName: string
+): LocalBoutiqueState {
+  const parsed = rawState || {};
+  return {
+    profile: parsed.profile || createDefaultLocalProfile(ownerUid, email, displayName),
+    accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+    products: Array.isArray(parsed.products) ? parsed.products : [],
+    notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+    installments: Array.isArray(parsed.installments) ? parsed.installments : [],
+    transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+    clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+    clientRecords: Array.isArray(parsed.clientRecords) ? parsed.clientRecords : [],
+    appointments: Array.isArray(parsed.appointments) ? parsed.appointments : [],
+    whatsappLogs: Array.isArray(parsed.whatsappLogs) ? parsed.whatsappLogs : [],
+    sellers: Array.isArray(parsed.sellers) ? parsed.sellers.slice(0, MAX_BOUTIQUE_SELLERS) : [],
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+    quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
+    legalTerms: Array.isArray(parsed.legalTerms) ? parsed.legalTerms : [],
+    lookbooks: Array.isArray(parsed.lookbooks) ? parsed.lookbooks : [],
+    consignments: Array.isArray(parsed.consignments) ? parsed.consignments : [],
+    stockMovements: Array.isArray(parsed.stockMovements) ? parsed.stockMovements : [],
+    suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
+    purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : [],
+    stockReservations: Array.isArray(parsed.stockReservations) ? parsed.stockReservations : [],
+    productKits: Array.isArray(parsed.productKits) ? parsed.productKits : [],
+    physicalCounts: Array.isArray(parsed.physicalCounts) ? parsed.physicalCounts : [],
+    saleRecords: Array.isArray(parsed.saleRecords) ? parsed.saleRecords : [],
+    salesReturns: Array.isArray(parsed.salesReturns) ? parsed.salesReturns : [],
+    cashShifts: Array.isArray(parsed.cashShifts) ? parsed.cashShifts : [],
+    storeCredits: Array.isArray(parsed.storeCredits) ? parsed.storeCredits : [],
+    giftCards: Array.isArray(parsed.giftCards) ? parsed.giftCards : [],
+    wishlistItems: Array.isArray(parsed.wishlistItems) ? parsed.wishlistItems : [],
+    approvalRequests: Array.isArray(parsed.approvalRequests) ? parsed.approvalRequests : [],
+    reconciliations: Array.isArray(parsed.reconciliations) ? parsed.reconciliations : [],
+    recurringEntries: Array.isArray(parsed.recurringEntries) ? parsed.recurringEntries : [],
+    promoCampaigns: Array.isArray(parsed.promoCampaigns) ? parsed.promoCampaigns : [],
+  };
+}
+
 export function loadLocalBoutiqueState(ownerUid: string, email: string, displayName: string): LocalBoutiqueState {
   try {
     const raw = localStorage.getItem(LOCAL_DB_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LocalBoutiqueState>;
-      return {
-        profile: parsed.profile || createDefaultLocalProfile(ownerUid, email, displayName),
-        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-        products: Array.isArray(parsed.products) ? parsed.products : [],
-        notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-        installments: Array.isArray(parsed.installments) ? parsed.installments : [],
-        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-        clients: Array.isArray(parsed.clients) ? parsed.clients : [],
-        clientRecords: Array.isArray(parsed.clientRecords) ? parsed.clientRecords : [],
-        appointments: Array.isArray(parsed.appointments) ? parsed.appointments : [],
-        whatsappLogs: Array.isArray(parsed.whatsappLogs) ? parsed.whatsappLogs : [],
-        sellers: Array.isArray(parsed.sellers) ? parsed.sellers.slice(0, MAX_BOUTIQUE_SELLERS) : [],
-        auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-        quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [],
-        legalTerms: Array.isArray(parsed.legalTerms) ? parsed.legalTerms : [],
-        lookbooks: Array.isArray(parsed.lookbooks) ? parsed.lookbooks : [],
-        consignments: Array.isArray(parsed.consignments) ? parsed.consignments : [],
-      };
+      return normalizeLocalBoutiqueState(parsed, ownerUid, email, displayName);
     }
   } catch {
     // Fallback to clean state
   }
-  return {
-    profile: createDefaultLocalProfile(ownerUid, email, displayName),
-    accounts: [],
-    products: [],
-    notes: [],
-    installments: [],
-    transactions: [],
-    clients: [],
-    clientRecords: [],
-    appointments: [],
-    whatsappLogs: [],
-    sellers: [],
-    auditLogs: [],
-    quotes: [],
-    legalTerms: [],
-    lookbooks: [],
-    consignments: [],
-  };
+  return normalizeLocalBoutiqueState(null, ownerUid, email, displayName);
 }
 
 export function saveLocalBoutiqueState(state: LocalBoutiqueState): void {
@@ -752,3 +793,159 @@ export function buildLocalSeedState(
     consignments,
   };
 }
+
+const SAMPLE_CLIENT_CODES = new Set(['TF-001', 'TF-002', 'TF-003']);
+const SAMPLE_CLIENT_NAMES = new Set([
+  'Fernanda Albuquerque Costa',
+  'Camila Mendes Pereira',
+  'Juliana Vasconcelos Lima',
+]);
+const SAMPLE_PRODUCT_SKUS = new Set([
+  'CLC-VES-01',
+  'CLC-JNS-02',
+  'RSV-BLZ-02',
+  'TFB-CAM-03',
+  'RSV-CAM-03',
+  'RSV-CAL-04',
+  'TF-ALF-05',
+  'TF-ACE-06',
+]);
+const SAMPLE_ACCOUNT_NAMES = new Set(['Conta Corrente Toque Final', 'Caixa Loja Boutique']);
+const SAMPLE_CONSIGNMENT_CODES = new Set(['CON-2026-001', 'CON-2026-002']);
+const SAMPLE_QUOTE_CODES = new Set(['ORC-101', 'ORC-102']);
+const SAMPLE_TRANSACTION_DESCRIPTIONS = new Set([
+  'Venda Balcão — Conjunto Alfaiataria',
+  'Aluguel Boutique Jardins',
+  'Vendas Balcão — Mesmo Mês Ano Anterior',
+  'Coleção Alto Verão — Ano Anterior',
+  'Aluguel Boutique Jardins (Ano Anterior)',
+  'Faturamento Cartão Coleção Inverno — Ano Anterior',
+  'Aluguel mensal ponto comercial Toque Final Boutique',
+  'Salário fixo + comissão vendedoras da loja',
+  'Reposição Coleção Outono + Sacolas Personalizadas',
+  'Vendas diretas vitrine (PIX e Débito)',
+  'Faturamento Cartão de Crédito Boutique (mês anterior)',
+  'Aluguel loja física (mês anterior)',
+  'Vendas Balcão — Mesmo Dia do Ano Anterior',
+  'Faturamento Cartão Boutique — Ano Anterior (-13M)',
+  'Aluguel loja física — Ano Anterior',
+]);
+const SAMPLE_SELLER_NAMES = new Set(['Amanda Ribeiro', 'Beatriz Nogueira', 'Carla Mendes']);
+
+export function countSampleModelRecords(state: LocalBoutiqueState): number {
+  let count = 0;
+  count += state.clients.filter(
+    (c) => SAMPLE_CLIENT_CODES.has(c.recordCode) || SAMPLE_CLIENT_NAMES.has(c.name)
+  ).length;
+  count += state.products.filter((p) => SAMPLE_PRODUCT_SKUS.has(p.sku)).length;
+  count += state.accounts.filter((a) => SAMPLE_ACCOUNT_NAMES.has(a.name)).length;
+  count += state.notes.filter((n) => SAMPLE_CLIENT_NAMES.has(n.clientName)).length;
+  count += state.installments.filter((i) => SAMPLE_CLIENT_NAMES.has(i.clientName)).length;
+  count += state.appointments.filter((a) => SAMPLE_CLIENT_NAMES.has(a.clientName)).length;
+  count += state.consignments.filter((c) => SAMPLE_CONSIGNMENT_CODES.has(c.consignmentCode)).length;
+  count += state.quotes.filter((q) => SAMPLE_QUOTE_CODES.has(q.quoteCode)).length;
+  count += state.transactions.filter((t) => SAMPLE_TRANSACTION_DESCRIPTIONS.has(t.description)).length;
+  count += state.sellers.filter((s) => SAMPLE_SELLER_NAMES.has(s.name)).length;
+  return count;
+}
+
+export function clearSampleModelState(prev: LocalBoutiqueState): {
+  nextState: LocalBoutiqueState;
+  removedCount: number;
+} {
+  const sampleNoteIds = new Set(
+    prev.notes.filter((n) => SAMPLE_CLIENT_NAMES.has(n.clientName)).map((n) => n.id)
+  );
+  const sampleClientIds = new Set(
+    prev.clients
+      .filter((c) => SAMPLE_CLIENT_CODES.has(c.recordCode) || SAMPLE_CLIENT_NAMES.has(c.name))
+      .map((c) => c.id)
+  );
+
+  const clients = prev.clients.filter((c) => !sampleClientIds.has(c.id));
+  const products = prev.products.filter((p) => !SAMPLE_PRODUCT_SKUS.has(p.sku));
+  const accounts = prev.accounts.filter((a) => !SAMPLE_ACCOUNT_NAMES.has(a.name));
+  const notes = prev.notes.filter((n) => !sampleNoteIds.has(n.id));
+  const installments = prev.installments.filter(
+    (i) => !sampleNoteIds.has(i.noteId) && !SAMPLE_CLIENT_NAMES.has(i.clientName)
+  );
+  const appointments = prev.appointments.filter(
+    (a) => !sampleClientIds.has(a.clientId) && !SAMPLE_CLIENT_NAMES.has(a.clientName)
+  );
+  const consignments = prev.consignments.filter(
+    (c) => !SAMPLE_CONSIGNMENT_CODES.has(c.consignmentCode) && !sampleClientIds.has(c.clientId)
+  );
+  const quotes = prev.quotes.filter(
+    (q) => !SAMPLE_QUOTE_CODES.has(q.quoteCode) && !sampleClientIds.has(q.clientId)
+  );
+  const transactions = prev.transactions.filter(
+    (t) => !SAMPLE_TRANSACTION_DESCRIPTIONS.has(t.description)
+  );
+  const sellers = prev.sellers.filter((s) => !SAMPLE_SELLER_NAMES.has(s.name));
+  const clientRecords = prev.clientRecords.filter(
+    (r) => !sampleClientIds.has(r.clientId) && !SAMPLE_CLIENT_NAMES.has(r.clientName)
+  );
+  const legalTerms = prev.legalTerms.filter(
+    (lt) => !sampleClientIds.has(lt.clientId) && !SAMPLE_CLIENT_NAMES.has(lt.clientName)
+  );
+
+  const beforeTotal =
+    prev.clients.length +
+    prev.products.length +
+    prev.accounts.length +
+    prev.notes.length +
+    prev.installments.length +
+    prev.appointments.length +
+    prev.consignments.length +
+    prev.quotes.length +
+    prev.transactions.length +
+    prev.sellers.length +
+    prev.clientRecords.length +
+    prev.legalTerms.length;
+  const afterTotal =
+    clients.length +
+    products.length +
+    accounts.length +
+    notes.length +
+    installments.length +
+    appointments.length +
+    consignments.length +
+    quotes.length +
+    transactions.length +
+    sellers.length +
+    clientRecords.length +
+    legalTerms.length;
+
+  return {
+    nextState: {
+      ...prev,
+      accounts,
+      clients,
+      clientRecords,
+      products,
+      sellers,
+      notes,
+      installments,
+      appointments,
+      transactions,
+      consignments,
+      quotes,
+      legalTerms,
+    },
+    removedCount: Math.max(0, beforeTotal - afterTotal),
+  };
+}
+
+export function buildCleanBlankBoutiqueState(prev: LocalBoutiqueState): LocalBoutiqueState {
+  return {
+    ...normalizeLocalBoutiqueState(
+      null,
+      prev.profile.uid,
+      prev.profile.email,
+      prev.profile.displayName
+    ),
+    profile: prev.profile,
+    auditLogs: prev.auditLogs,
+  };
+}
+

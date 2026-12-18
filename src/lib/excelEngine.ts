@@ -80,7 +80,7 @@ export function autoDetectMapping(headers: string[]): ExcelColumnMapping {
   };
 
   return {
-    clientName: findMatch(['nomedocliente', 'cliente', 'nome', 'sacado', 'devedor', 'paciente', 'client']),
+    clientName: findMatch(['nomedocliente', 'cliente', 'nome', 'sacado', 'devedor', 'comprador', 'client']),
     clientDocument: findMatch(['cpfcnpj', 'cpf', 'cnpj', 'documento', 'doc']),
     clientPhone: findMatch(['telefone', 'celular', 'whatsapp', 'fone', 'contato']),
     openingDate: findMatch(['datadeabertura', 'dataabertura', 'abertura', 'emissao', 'dataemissao', 'data']),
@@ -112,7 +112,7 @@ export function autoDetectMapping(headers: string[]): ExcelColumnMapping {
     clientStyle: findMatch(['estilo', 'preferencia', 'perfil']),
     clientAddress: findMatch(['endereco', 'logradouro', 'bairro', 'cidade']),
     sellerName: findMatch(['vendedora', 'vendedor', 'consultora', 'atendente', 'responsavel']),
-    roomLabel: findMatch(['canal', 'ponto', 'local', 'caixa', 'atendimento', 'provador', 'sala']),
+    roomLabel: findMatch(['canal', 'ponto', 'local', 'caixa', 'atendimento', 'balcao', 'setor']),
     startTime: findMatch(['horario', 'hora', 'inicio']),
     serviceType: findMatch(['servico', 'atendimento', 'tipoatendimento']),
     commissionPercent: findMatch(['comissao', 'percentualcomissao', 'taxa']),

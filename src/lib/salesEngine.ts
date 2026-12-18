@@ -1,8 +1,16 @@
-import { BoutiqueProduct, VALIDATION_LIMITS } from '../types/finance';
+import {
+  BoutiqueProduct,
+  PromoCampaign,
+  ReturnedSaleItem,
+  SalePaymentMethod,
+  SaleTransactionRecord,
+  VALIDATION_LIMITS,
+} from '../types/finance';
 
-export type BoutiqueSalePaymentMethod = 'avista' | 'cartao' | 'promissoria';
+export type BoutiqueSalePaymentMethod = SalePaymentMethod;
 
 export interface BoutiqueSaleInput {
+  clientId?: string;
   clientName: string;
   clientDocument: string;
   clientPhone: string;
@@ -15,6 +23,11 @@ export interface BoutiqueSaleInput {
   interestRateMonthly: number;
   items: { product: BoutiqueProduct; quantity: number; unitPrice: number }[];
   discount: number;
+  storeCreditUsedBRL?: number;
+  giftCardUsedBRL?: number;
+  cardFeePercent?: number;
+  taxPercent?: number;
+  commissionPercent?: number;
   notes: string;
 }
 
@@ -22,7 +35,12 @@ export interface PreparedBoutiqueSale {
   items: BoutiqueSaleInput['items'];
   subtotal: number;
   discount: number;
+  storeCreditUsedBRL: number;
+  giftCardUsedBRL: number;
   finalTotal: number;
+  estimatedCostBRL: number;
+  estimatedFeesAndCommissionBRL: number;
+  estimatedNetProfitBRL: number;
   summaryText: string;
 }
 
@@ -31,6 +49,38 @@ export class BoutiqueSaleError extends Error {
     super(message);
     this.name = 'BoutiqueSaleError';
   }
+}
+
+export function computePromoCampaignDiscount(
+  items: { product: BoutiqueProduct; quantity: number; unitPrice: number }[],
+  campaigns: PromoCampaign[],
+  todayStr: string
+): { campaignName: string; discountBRL: number } | null {
+  const active = campaigns.filter(
+    (c) => c.active && (!c.validFrom || todayStr >= c.validFrom) && (!c.validUntil || todayStr <= c.validUntil)
+  );
+  if (active.length === 0) return null;
+
+  let best: { campaignName: string; discountBRL: number } | null = null;
+  for (const camp of active) {
+    const eligible = items.filter((i) => {
+      const brandOk =
+        !camp.brandFilter ||
+        (i.product.brand || '').toLowerCase().includes(camp.brandFilter.toLowerCase());
+      const catOk =
+        !camp.categoryFilter ||
+        i.product.category.toLowerCase().includes(camp.categoryFilter.toLowerCase());
+      return brandOk && catOk;
+    });
+    const totalEligibleQty = eligible.reduce((s, i) => s + i.quantity, 0);
+    if (totalEligibleQty < Math.max(1, camp.minPieces)) continue;
+    const eligibleSubtotal = eligible.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
+    const disc = Number(((eligibleSubtotal * Math.max(0, Math.min(80, camp.discountPercent))) / 100).toFixed(2));
+    if (disc > 0 && (!best || disc > best.discountBRL)) {
+      best = { campaignName: camp.name, discountBRL: disc };
+    }
+  }
+  return best;
 }
 
 export function prepareBoutiqueSale(
@@ -97,6 +147,7 @@ export function prepareBoutiqueSale(
   }
 
   let subtotalCents = 0;
+  let totalCostBRL = 0;
   for (const item of items) {
     const lineSubtotal = item.unitPrice * item.quantity;
     if (
@@ -108,11 +159,26 @@ export function prepareBoutiqueSale(
       throw new BoutiqueSaleError('O subtotal da venda excede o limite permitido.');
     }
     subtotalCents += Math.round(item.unitPrice * 100) * item.quantity;
+    const unitCost = item.product.avgCostPrice ?? item.product.costPrice ?? 0;
+    totalCostBRL += unitCost * item.quantity;
   }
+
   const discountCents = Math.round(discount * 100);
   if (discountCents >= subtotalCents) {
     throw new BoutiqueSaleError('O desconto deve ser maior ou igual a zero e menor que o subtotal.');
   }
+
+  const afterDiscountCents = subtotalCents - discountCents;
+  const storeCreditCents = Math.min(
+    afterDiscountCents,
+    Math.max(0, Math.round((input.storeCreditUsedBRL || 0) * 100))
+  );
+  const giftCardCents = Math.min(
+    afterDiscountCents - storeCreditCents,
+    Math.max(0, Math.round((input.giftCardUsedBRL || 0) * 100))
+  );
+  const finalCents = Math.max(0, afterDiscountCents - storeCreditCents - giftCardCents);
+
   if (
     input.paymentMethod === 'promissoria' &&
     (!Number.isInteger(input.installmentsCount) ||
@@ -124,12 +190,26 @@ export function prepareBoutiqueSale(
   if (input.paymentMethod === 'promissoria' && !isValidCalendarDate(input.firstDueDate)) {
     throw new BoutiqueSaleError('Informe uma data válida para o vencimento da primeira parcela.');
   }
-  if (
-    input.paymentMethod === 'promissoria' &&
-    subtotalCents - discountCents < input.installmentsCount
-  ) {
+  if (input.paymentMethod === 'promissoria' && finalCents < input.installmentsCount) {
     throw new BoutiqueSaleError('O total da venda é insuficiente para gerar parcelas com valor positivo. Reduza a quantidade de parcelas.');
   }
+
+  const netRevenueForMargin = afterDiscountCents / 100;
+  const cardRate =
+    input.paymentMethod === 'cartao'
+      ? (input.cardFeePercent ?? 3.5)
+      : input.paymentMethod === 'cartao_debito'
+        ? 1.4
+        : 0;
+  const taxRate = input.taxPercent ?? 6.0;
+  const commissionRate = input.commissionPercent ?? 5.0;
+  const feesAndCommission = Number(
+    ((netRevenueForMargin * (cardRate + taxRate + commissionRate)) / 100).toFixed(2)
+  );
+  const estimatedCostBRL = Number(totalCostBRL.toFixed(2));
+  const estimatedNetProfitBRL = Number(
+    (netRevenueForMargin - estimatedCostBRL - feesAndCommission).toFixed(2)
+  );
 
   const summaryText = items
     .map((item) => `${item.quantity}x ${item.product.name} (${item.product.size})`)
@@ -139,9 +219,32 @@ export function prepareBoutiqueSale(
     items,
     subtotal: subtotalCents / 100,
     discount: discountCents / 100,
-    finalTotal: (subtotalCents - discountCents) / 100,
+    storeCreditUsedBRL: storeCreditCents / 100,
+    giftCardUsedBRL: giftCardCents / 100,
+    finalTotal: finalCents / 100,
+    estimatedCostBRL,
+    estimatedFeesAndCommissionBRL: feesAndCommission,
+    estimatedNetProfitBRL,
     summaryText,
   };
+}
+
+export function calculateReturnExchangeTotals(params: {
+  originalSale: SaleTransactionRecord;
+  returnedItems: ReturnedSaleItem[];
+  sellerCommissionPercent?: number;
+}): {
+  totalReturnedBRL: number;
+  commissionDeductedBRL: number;
+} {
+  const totalReturnedBRL = Number(
+    params.returnedItems
+      .reduce((sum, item) => sum + Math.max(0, item.quantity) * Math.max(0, item.unitPrice), 0)
+      .toFixed(2)
+  );
+  const commRate = Math.max(0, params.sellerCommissionPercent ?? 5);
+  const commissionDeductedBRL = Number(((totalReturnedBRL * commRate) / 100).toFixed(2));
+  return { totalReturnedBRL, commissionDeductedBRL };
 }
 
 function isValidCalendarDate(value: string): boolean {
