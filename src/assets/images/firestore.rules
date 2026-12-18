@@ -1,0 +1,75 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function userRole() {
+      return userDoc().role;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && request.auth.token.email == 'tarcisiodmt@gmail.com';
+    }
+
+    function isOwner() {
+      return isSuperAdmin() || (isSignedIn() && userRole() == 'dono_gestor');
+    }
+
+    function isStaff() {
+      return isOwner() || (isSignedIn() && userRole() in ['gerente', 'vendedora', 'caixa']);
+    }
+
+    // Proteção de perfis: funcionários NÃO podem alterar o próprio cargo/role
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isOwner());
+      allow create: if isOwner();
+      allow update: if isOwner() && (
+        request.resource.data.role != 'super_admin' || isSuperAdmin()
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // Auditoria Imutável (append-only, vinculada ao UID real)
+    match /audit_logs/{logId} {
+      allow read: if isOwner();
+      allow create: if isSignedIn() && request.resource.data.actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Backups & Relatórios Financeiros (somente Donos)
+    match /backups/{backupId} {
+      allow read, write: if isOwner();
+    }
+
+    match /financial_reports/{reportId} {
+      allow read, write: if isOwner();
+    }
+
+    // Operação do dia a dia (funcionários podem vender e dar baixa)
+    match /sales/{saleId} {
+      allow read: if isStaff();
+      allow create: if isStaff()
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.total >= 0;
+      allow update: if isOwner();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /inventory/{itemId} {
+      allow read: if isStaff();
+      allow update: if isStaff();
+      allow create, delete: if isOwner();
+    }
+
+    match /customers/{customerId} {
+      allow read, create, update: if isStaff();
+      allow delete: if isOwner();
+    }
+  }
+}

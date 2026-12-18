@@ -1,0 +1,69 @@
+/* ToqueFinal v9.1 — Identidade Suave: Vermelho, Preto & Dourado */
+:root {
+  --tf-bg: #f8f7f4;
+  --tf-surface: #ffffff;
+  --tf-text: #1c1917;
+  --tf-text-muted: #6b6560;
+  --tf-border: rgba(28, 25, 23, 0.08);
+
+  /* Paleta Oficial Suavizada */
+  --tf-charcoal: #18181b;
+  --tf-wine: #8b2635;
+  --tf-wine-soft: #a63d4c;
+  --tf-champagne: #c8a96a;
+  --tf-champagne-soft: #e2cfa4;
+
+  /* Semântica Financeira */
+  --tf-success: #2e7d5b;
+  --tf-warning: #c48a2c;
+  --tf-danger: #9e2a2b;
+
+  --tf-radius: 14px;
+  --tf-shadow: 0 8px 24px rgba(24, 24, 27, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tf-bg: #0f1115;
+    --tf-surface: #181b21;
+    --tf-text: #f3f1ed;
+    --tf-text-muted: #a19d96;
+    --tf-border: rgba(255, 255, 255, 0.08);
+    --tf-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  }
+}
+
+body {
+  background-color: var(--tf-bg);
+  color: var(--tf-text);
+  font-feature-settings: "tnum" 1;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.tf-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.tf-btn-primary {
+  min-height: 44px;
+  background: var(--tf-wine);
+  color: #fff;
+  border-radius: var(--tf-radius);
+  border: 1px solid rgba(200, 169, 106, 0.35);
+  transition: opacity 0.2s ease, transform 0.15s ease;
+}
+
+.tf-btn-primary:hover {
+  background: var(--tf-wine-soft);
+}
+
+.tf-input:focus-visible {
+  outline: 2px solid var(--tf-champagne);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-btn-primary {
+    transition: none;
+  }
+}
