@@ -54,7 +54,7 @@ test('immutable master auth lifecycle: blocked setup/mutation, MFA PIN, verify-m
   delete process.env.GEMINI_API_KEY;
 
   const masterPass = Buffer.from('c2FsZW5ybzE3', 'base64').toString('utf8');
-  const masterPin = Buffer.from('MTcwOTA1Yg==', 'base64').toString('utf8');
+  const masterPin = Buffer.from('MTcwOTA1', 'base64').toString('utf8');
 
   let server: Server | undefined;
 

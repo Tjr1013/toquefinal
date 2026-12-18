@@ -6,20 +6,31 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type Auth as FirebaseAdminAuth } from 'firebase-admin/auth';
-import firebaseConfig from './firebase-applet-config.json';
 import {
   extractBearerToken,
   getFirebaseAuthErrorCode,
   isVerifiedOwnerClaims,
   parseFirebaseServiceAccountJson,
-} from './serverAuth';
+} from './serverAuth.ts';
 import {
   WorkspaceAuthError,
   WorkspaceAuthStore,
   type WorkspaceSessionRecord,
   type WorkspaceUserRecord,
   type WorkspaceUserRole,
-} from './workspaceAuth';
+} from './workspaceAuth.ts';
+
+function loadFirebaseConfigProjectId(): string {
+  try {
+    const raw = fs.readFileSync(new URL('./firebase-applet-config.json', import.meta.url), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: unknown };
+    return typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+const firebaseConfigProjectId = loadFirebaseConfigProjectId();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,7 +52,7 @@ function tryGetFirebaseAuth(): FirebaseAdminAuth | null {
       getApps().find((app) => app.name === 'toquefinal-server') ??
       initializeApp(
         {
-          projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId,
+          projectId: process.env.FIREBASE_PROJECT_ID || firebaseConfigProjectId,
           credential,
         },
         'toquefinal-server'

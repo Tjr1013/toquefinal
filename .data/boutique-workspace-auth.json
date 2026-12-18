@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "businessName": "Toque Final Boutique",
+  "ownerEmail": "tarcisiodmt@gmail.com",
+  "users": [
+    {
+      "id": "usr_owner_master",
+      "name": "Proprietária Toque Final (Mestre)",
+      "email": "tarcisiodmt@gmail.com",
+      "role": "dono_gestor",
+      "status": "aprovado",
+      "isMaster": true,
+      "passwordSalt": "35eb0cc51bd7309b947ea54c9ca5688e",
+      "passwordHash": "88df9cf69f2453a0da0f31bc50bac89f5468cad5e134bfaaa92e8e3cf5e37ea8824255ed086a37ab3ec6f4ec8a63dda2570be07f4503f52161163fd9f8599c85",
+      "pinEnabled": true,
+      "pinSalt": "c86640feb30bddeb0de0d2edf8ac935e",
+      "pinHash": "9c822708b68537b7d6bf3249fe361c71351342950a8b1563739d5463022648dbfb984a787bb0bfe12e13300138545911b2935543a993af0ff41582504277b8c1",
+      "commissionPercent": 0,
+      "monthlyGoal": 0,
+      "whatsapp": "",
+      "notes": "Conta Mestre fixa e imutável (e-mail, senha e PIN pré-configurados no sistema).",
+      "approvedByEmail": "tarcisiodmt@gmail.com",
+      "approvedAt": "2026-12-18T22:10:46.947Z",
+      "lastLoginAt": "",
+      "createdAt": "2026-12-18T22:10:46.947Z",
+      "updatedAt": "2026-12-18T22:15:03.052Z"
+    }
+  ],
+  "sessions": [],
+  "workspaceState": null
+}

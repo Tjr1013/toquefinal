@@ -194,7 +194,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
 
         <div className="flex items-center justify-center gap-1.5 text-[11px] text-zinc-500">
           <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-          <span>Proteção alfanumérica Toque Final</span>
+          <span>Proteção por PIN Toque Final</span>
         </div>
       </div>
     </div>

@@ -64,9 +64,19 @@ import {
   LocalBoutiqueState,
 } from '../lib/localBoutiqueStore';
 import {
+  AuditChainVerificationResult,
   BoutiqueSecurityDiagnostic,
+  buildAuditChainFromLogs,
   computeAuditEntriesDigest,
 } from '../lib/auditEngine';
+import {
+  buildBackupRetention321Summary,
+  evaluateBackupHealth,
+} from '../lib/backupRetention';
+import {
+  INACTIVITY_LOCK_OPTIONS,
+  InactivityLockMinutes,
+} from '../lib/inactivityLock';
 import {
   downloadBackupRestoreReportPdf,
   downloadGlobalActionsAuditPdf,
@@ -129,6 +139,9 @@ interface BackupsMemoryHubViewProps {
   onResetAllSandbox?: () => Promise<void>;
   onQueryAuditLogsRange?: (startDateStr: string, endDateStr: string) => Promise<AuditLogEntry[]>;
   onNavigateTab: (tab: ActiveTab) => void;
+  inactivityLockMinutes?: InactivityLockMinutes;
+  onChangeInactivityLockMinutes?: (minutes: InactivityLockMinutes) => void;
+  hasCloudSync?: boolean;
 }
 
 function formatBytesHuman(bytes: number): string {
@@ -190,6 +203,9 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
   onResetAllSandbox,
   onQueryAuditLogsRange,
   onNavigateTab,
+  inactivityLockMinutes = 10,
+  onChangeInactivityLockMinutes,
+  hasCloudSync = false,
 }) => {
   const [subTab, setSubTab] = useState<HubSubTab>('backups');
   const today = todayISO();
@@ -232,6 +248,8 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
   const [remoteLogs, setRemoteLogs] = useState<AuditLogEntry[] | null>(null);
   const [queryingAudit, setQueryingAudit] = useState(false);
   const [auditPage, setAuditPage] = useState(1);
+  const [chainVerifying, setChainVerifying] = useState(false);
+  const [chainResult, setChainResult] = useState<AuditChainVerificationResult | null>(null);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
@@ -801,8 +819,96 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
       </div>
 
       {/* SUBTAB 1: BACKUPS & COFRE */}
-      {subTab === 'backups' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {subTab === 'backups' && (() => {
+        const latestCheckpointIso = checkpoints[0]?.createdAt || null;
+        const retentionHealth = evaluateBackupHealth(latestCheckpointIso);
+        const retention321 = buildBackupRetention321Summary(
+          latestCheckpointIso,
+          hasCloudSync,
+          Boolean(lastRollbackMeta)
+        );
+        return (
+        <div className="space-y-6">
+          {/* Política 3-2-1 & Auto-bloqueio por Inatividade */}
+          <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div className="space-y-2 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
+                  Política 3-2-1 · Retenção 5 Anos
+                </span>
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                    retentionHealth.status === 'ok'
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : retentionHealth.status === 'warning'
+                      ? 'bg-amber-500/15 text-amber-300'
+                      : 'bg-red-500/15 text-red-400'
+                  }`}
+                >
+                  {retentionHealth.status === 'ok'
+                    ? 'Em conformidade'
+                    : retentionHealth.status === 'warning'
+                    ? 'Atenção >24h'
+                    : 'Ação necessária'}
+                </span>
+              </div>
+              <p className="text-xs text-zinc-400">{retentionHealth.message}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                {retention321.map((tier) => (
+                  <div
+                    key={tier.tierLabel}
+                    className="bg-[#18181B] border border-zinc-800 rounded-lg px-3 py-2 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-zinc-200 truncate">{tier.tierLabel}</span>
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          tier.status === 'ok'
+                            ? 'bg-emerald-400'
+                            : tier.status === 'warning'
+                            ? 'bg-amber-400'
+                            : 'bg-red-500'
+                        }`}
+                      />
+                    </div>
+                    <p className="text-zinc-500 mt-0.5">{tier.copiesTarget}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {onChangeInactivityLockMinutes && (
+              <div className="xl:w-64 shrink-0 bg-[#18181B] border border-zinc-800 rounded-lg p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    Auto-bloqueio PIN
+                  </span>
+                  <span className="font-mono text-[11px] text-amber-400">
+                    {inactivityLockMinutes === 0 ? 'Off' : `${inactivityLockMinutes}m`}
+                  </span>
+                </div>
+                <select
+                  value={inactivityLockMinutes}
+                  onChange={(e) =>
+                    onChangeInactivityLockMinutes(Number(e.target.value) as InactivityLockMinutes)
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs bg-[#111114] border border-zinc-700 rounded-lg text-white focus:border-amber-400"
+                >
+                  {INACTIVITY_LOCK_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-zinc-500">
+                  Bloqueia o balcão automaticamente por inatividade quando o PIN está ativo.
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Employee / Safe Dev Backup Card (Always available to Staff AND Owner) */}
           <div className="lg:col-span-5 bg-[#111114] border border-emerald-700/40 rounded-xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
@@ -1085,7 +1191,9 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
             )}
           </div>
         </div>
-      )}
+        </div>
+        );
+      })()}
 
       {/* SUBTAB 2: MEMÓRIA & ARMAZENAMENTO */}
       {subTab === 'memoria' && (
@@ -1374,45 +1482,83 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
                     : 'Logs críticos da proprietária e de outras colaboradoras permanecem protegidos.'}
                 </p>
               </div>
-              {canManageBackupAndAudit && (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadTechnicalSecurityAuditPdf({
-                        businessName,
-                        operatorEmail: userEmail,
-                        diagnostic,
-                        auditLogsCount: auditLogs.length,
-                      })
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={chainVerifying}
+                  onClick={async () => {
+                    setChainVerifying(true);
+                    try {
+                      const { verification } = await buildAuditChainFromLogs(filteredAudit);
+                      setChainResult(verification);
+                    } finally {
+                      setChainVerifying(false);
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-[#18181B] border border-zinc-700 hover:border-amber-400 rounded-lg"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                    PDF Segurança Técnica
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const digest = await computeAuditEntriesDigest(filteredAudit, `${businessName}:${today}`);
-                      downloadGlobalActionsAuditPdf({
-                        businessName,
-                        operatorEmail: userEmail,
-                        startDateStr: auditUseDateFilter ? auditStartDate : today,
-                        endDateStr: auditUseDateFilter ? auditEndDate : today,
-                        filtersSummary: `Hub Backups (${filteredAudit.length} registros)`,
-                        fingerprintSha256: digest,
-                        logs: filteredAudit,
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    PDF Global Auditoria
-                  </button>
-                </div>
-              )}
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-300 bg-[#18181B] border border-emerald-700/50 hover:border-emerald-400 disabled:opacity-50 rounded-lg"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {chainVerifying ? 'Verificando...' : 'Verificar Cadeia SHA-256'}
+                </button>
+                {canManageBackupAndAudit && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTechnicalSecurityAuditPdf({
+                          businessName,
+                          operatorEmail: userEmail,
+                          diagnostic,
+                          auditLogsCount: auditLogs.length,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-[#18181B] border border-zinc-700 hover:border-amber-400 rounded-lg"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                      PDF Segurança Técnica
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const digest = await computeAuditEntriesDigest(filteredAudit, `${businessName}:${today}`);
+                        downloadGlobalActionsAuditPdf({
+                          businessName,
+                          operatorEmail: userEmail,
+                          startDateStr: auditUseDateFilter ? auditStartDate : today,
+                          endDateStr: auditUseDateFilter ? auditEndDate : today,
+                          filtersSummary: `Hub Backups (${filteredAudit.length} registros)`,
+                          fingerprintSha256: digest,
+                          logs: filteredAudit,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      PDF Global Auditoria
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
+
+            {chainResult && (
+              <div
+                className={`rounded-lg border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  chainResult.valid
+                    ? 'bg-emerald-950/30 border-emerald-700/40 text-emerald-300'
+                    : 'bg-red-950/30 border-red-700/40 text-red-300'
+                }`}
+              >
+                <span>
+                  {chainResult.valid
+                    ? `Cadeia imutável íntegra (${chainResult.checkedCount} eventos encadeados via SHA-256).`
+                    : chainResult.reason || 'Falha na verificação da cadeia SHA-256.'}
+                </span>
+                <span className="font-mono text-[10px] text-zinc-400">
+                  Head: {chainResult.chainHeadHash.slice(0, 16)}…
+                </span>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
               <div className="relative lg:col-span-2">

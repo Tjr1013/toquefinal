@@ -72,6 +72,7 @@ import {
 } from '../lib/financeEngine';
 import { ALL_SELLERS_FILTER } from '../lib/rbac';
 import { SCORE_TIER_META } from '../lib/clientScoreEngine';
+import { buildAgingList } from '../lib/executiveFinanceMetrics';
 import { DailyRevenueGoalCard } from './DailyRevenueGoalCard';
 import { CollectionUnitsControlPanel } from './CollectionUnitsControlPanel';
 
@@ -83,6 +84,7 @@ interface OverviewDashboardProps {
   accountBalances: AccountBalanceSummary[];
   clientSummaries: ClientSummary[];
   notes: PromissoryNote[];
+  installments?: InstallmentComputed[];
   products?: BoutiqueProduct[];
   transactions?: FinancialTransaction[];
   appointments?: BoutiqueAppointment[];
@@ -126,6 +128,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   agingData,
   clientSummaries,
   notes,
+  installments = [],
   products = [],
   transactions = [],
   appointments = [],
@@ -1098,6 +1101,34 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               </BarChart>
             </ResponsiveContainer>
           </div>
+          {installments.length > 0 && (() => {
+            const aging4 = buildAgingList(
+              installments
+                .filter((inst) => inst.noteStatus !== 'cancelada' && inst.remainingAmount > 0)
+                .map((inst) => ({
+                  amount: inst.remainingAmount,
+                  dueDateIso: inst.dueDate,
+                }))
+            );
+            const buckets = [
+              { label: '1–15d', value: aging4.d1_15, tone: 'text-amber-300' },
+              { label: '16–30d', value: aging4.d16_30, tone: 'text-orange-400' },
+              { label: '31–60d', value: aging4.d31_60, tone: 'text-red-400' },
+              { label: '+60d', value: aging4.d60_plus, tone: 'text-red-500' },
+            ];
+            return (
+              <div className="mt-3 pt-3 border-t border-zinc-800 grid grid-cols-4 gap-2 text-center">
+                {buckets.map((b) => (
+                  <div key={b.label} className="bg-[#18181B] border border-zinc-800/80 rounded-lg px-2 py-1.5">
+                    <p className="text-[10px] font-medium text-zinc-400">{b.label}</p>
+                    <p className={`text-[11px] font-mono tabular-nums font-semibold ${b.tone}`}>
+                      {formatCompactBRL(b.value)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       </section>
 

@@ -86,6 +86,12 @@ import {
   saveRollbackSnapshot,
 } from './lib/backupVault';
 import {
+  InactivityLockMinutes,
+  loadInactivityLockMinutes,
+  saveInactivityLockMinutes,
+  startInactivityLock,
+} from './lib/inactivityLock';
+import {
   createSellerAccessPayload,
   loadLocalSellerAccessAccounts,
   saveLocalSellerAccessAccounts,
@@ -389,6 +395,9 @@ function AppContent() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [pinLocked, setPinLocked] = useState(false);
+  const [inactivityLockMinutes, setInactivityLockMinutes] = useState<InactivityLockMinutes>(() =>
+    loadInactivityLockMinutes()
+  );
   const [pendingRoleAfterPin, setPendingRoleAfterPin] = useState<UserRoleMode | null>(null);
   const [stockScannerOpen, setStockScannerOpen] = useState(false);
   const [overviewDossierClientName, setOverviewDossierClientName] = useState<string | null>(null);
@@ -1434,6 +1443,21 @@ function AppContent() {
       return;
     }
     setPinLocked(true);
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || pinLocked || !profile?.pinEnabled || inactivityLockMinutes <= 0) {
+      return;
+    }
+    return startInactivityLock(inactivityLockMinutes * 60_000, () => {
+      setPendingRoleAfterPin(null);
+      setPinLocked(true);
+    });
+  }, [isAuthenticated, pinLocked, profile?.pinEnabled, inactivityLockMinutes]);
+
+  const handleChangeInactivityLockMinutes = (minutes: InactivityLockMinutes) => {
+    setInactivityLockMinutes(minutes);
+    saveInactivityLockMinutes(minutes);
   };
 
   const persistProfilePatch = async (data: Partial<UserProfile>) => {
@@ -3318,6 +3342,7 @@ function AppContent() {
                   accountBalances={capabilities.canViewCostData ? accountBalances : []}
                   clientSummaries={clientSummaries}
                   notes={scopedNotes}
+                  installments={scopedInstallments}
                   products={products}
                   transactions={scopedTransactions}
                   appointments={scopedAppointments}
@@ -5350,6 +5375,9 @@ function AppContent() {
                       : undefined
                   }
                   onNavigateTab={(tab) => setActiveTab(tab)}
+                  inactivityLockMinutes={inactivityLockMinutes}
+                  onChangeInactivityLockMinutes={handleChangeInactivityLockMinutes}
+                  hasCloudSync={Boolean(user)}
                 />
               )}
             </>
