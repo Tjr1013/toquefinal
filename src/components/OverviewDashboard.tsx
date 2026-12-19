@@ -106,6 +106,7 @@ interface OverviewDashboardProps {
   completedAppointmentsCount?: number;
   clients?: BoutiqueClient[];
   seeding: boolean;
+  canSeedSample?: boolean;
   onSeedSample: () => void;
   onUpdateMonthlyGoal: (goal: number) => Promise<void>;
   onOpenNewNote: () => void;
@@ -150,6 +151,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   completedAppointmentsCount = 0,
   clients = [],
   seeding,
+  canSeedSample = false,
   onSeedSample,
   onUpdateMonthlyGoal,
   onOpenNewNote,
@@ -684,117 +686,129 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               <FileSpreadsheet className="w-4 h-4 text-amber-400" />
               Importar Excel
             </button>
-            <button
-              type="button"
-              onClick={onSeedSample}
-              disabled={seeding}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <DatabaseZap className="w-4 h-4" />
-              {seeding ? 'Carregando...' : 'Gerar Dados Boutique'}
-            </button>
+            {canSeedSample && (
+              <button
+                type="button"
+                onClick={onSeedSample}
+                disabled={seeding}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <DatabaseZap className="w-4 h-4" />
+                {seeding ? 'Carregando...' : 'Gerar Dados Boutique'}
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Primary KPI Grid (4 columns) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
-          <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Crediário Emitido (Promissórias)</span>
-            <span className="font-mono tabular-nums text-amber-400">{metrics.totalNotesCount} notas</span>
+        <div className="group relative overflow-hidden bg-gradient-to-br from-[#16161b] via-[#111114] to-[#14110b] border border-zinc-800/90 hover:border-amber-400/60 rounded-xl p-5 shadow-sm hover:shadow-[0_14px_34px_-16px_rgba(212,175,55,0.45)] transition-all duration-300 ease-out hover:-translate-y-1 tf-card-enter tf-delay-1">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400/80 to-transparent opacity-40 group-hover:opacity-100 transition-opacity duration-300" />
+          <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-amber-500/10 blur-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+          <div className="relative flex items-center justify-between text-xs text-zinc-400">
+            <span className="group-hover:text-zinc-200 transition-colors">Crediário Emitido (Promissórias)</span>
+            <span className="font-mono tabular-nums text-amber-400 bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded-md">
+              {metrics.totalNotesCount} notas
+            </span>
           </div>
-          <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
+          <p className="relative font-mono tabular-nums text-2xl font-bold text-white mt-2.5 tracking-tight group-hover:text-amber-50 transition-colors">
             {formatCurrencyBRL(metrics.totalIssued)}
           </p>
-          <p className="text-xs text-zinc-500 mt-2">
-            Ticket médio: <span className="font-mono tabular-nums text-zinc-200 font-medium">{formatCurrencyBRL(metrics.averageNoteTicket)}</span> · Ativas: <span className="font-mono tabular-nums">{metrics.activeNotesCount}</span>
+          <p className="relative text-xs text-zinc-500 mt-2">
+            Ticket médio: <span className="font-mono tabular-nums text-zinc-200 font-medium">{formatCurrencyBRL(metrics.averageNoteTicket)}</span> · Ativas: <span className="font-mono tabular-nums text-amber-300/90">{metrics.activeNotesCount}</span>
           </p>
         </div>
 
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
-          <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Recebido de Promissórias</span>
-            <span className="font-mono tabular-nums text-emerald-400 font-semibold">
+        <div className="group relative overflow-hidden bg-gradient-to-br from-[#141716] via-[#111114] to-[#0b1713] border border-zinc-800/90 hover:border-emerald-400/60 rounded-xl p-5 shadow-sm hover:shadow-[0_14px_34px_-16px_rgba(16,185,129,0.42)] transition-all duration-300 ease-out hover:-translate-y-1 tf-card-enter tf-delay-2">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-emerald-400/80 to-transparent opacity-40 group-hover:opacity-100 transition-opacity duration-300" />
+          <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-emerald-500/10 blur-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+          <div className="relative flex items-center justify-between text-xs text-zinc-400">
+            <span className="group-hover:text-zinc-200 transition-colors">Recebido de Promissórias</span>
+            <span className="font-mono tabular-nums text-emerald-400 font-semibold bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
               {formatPercent(metrics.recoveryRatePct)} rec.
             </span>
           </div>
-          <p className="font-mono tabular-nums text-2xl font-bold text-emerald-400 mt-2">
+          <p className="relative font-mono tabular-nums text-2xl font-bold text-emerald-400 mt-2.5 tracking-tight group-hover:text-emerald-300 transition-colors">
             {formatCurrencyBRL(metrics.totalReceivedFromNotes)}
           </p>
-          <p className="text-xs text-zinc-500 mt-2">
+          <p className="relative text-xs text-zinc-500 mt-2">
             Saldo a receber: <span className="font-mono tabular-nums text-zinc-200 font-medium">{formatCurrencyBRL(metrics.totalOpenFromNotes)}</span>
           </p>
         </div>
 
-        <div className="bg-[#111114] border border-red-900/60 rounded-xl p-5">
-          <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>Alerta Crítico ({alertMinDays}–{alertMaxDays} dias)</span>
-            <span className="font-mono tabular-nums text-red-400 font-semibold">
+        <div className="group relative overflow-hidden bg-gradient-to-br from-[#191214] via-[#111114] to-[#1a0d10] border border-red-900/60 hover:border-red-500/80 rounded-xl p-5 shadow-sm hover:shadow-[0_14px_34px_-16px_rgba(220,38,38,0.48)] transition-all duration-300 ease-out hover:-translate-y-1 tf-card-enter tf-delay-3">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-red-500/90 to-transparent opacity-50 group-hover:opacity-100 transition-opacity duration-300" />
+          <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-red-600/15 blur-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+          <div className="relative flex items-center justify-between text-xs text-zinc-400">
+            <span className="group-hover:text-red-100 transition-colors">Alerta Crítico ({alertMinDays}–{alertMaxDays} dias)</span>
+            <span className="font-mono tabular-nums text-red-400 font-semibold bg-red-500/10 border border-red-500/30 px-2 py-0.5 rounded-md">
               {metrics.alert30to45Count} parcelas
             </span>
           </div>
-          <p className="font-mono tabular-nums text-2xl font-bold text-red-500 mt-2">
+          <p className="relative font-mono tabular-nums text-2xl font-bold text-red-500 mt-2.5 tracking-tight group-hover:text-red-400 transition-colors">
             {formatCurrencyBRL(metrics.alert30to45Amount)}
           </p>
-          <p className="text-xs text-zinc-500 mt-2">
+          <p className="relative text-xs text-zinc-500 mt-2">
             Inadimplência: <span className="font-mono tabular-nums text-red-400 font-medium">{formatPercent(metrics.defaultRatePct)}</span> · Juros: <span className="font-mono tabular-nums text-zinc-300">{formatCurrencyBRL(metrics.accruedInterestTotal)}</span>
           </p>
         </div>
 
-        <div className="bg-[#111114] border border-amber-500/40 rounded-xl p-5">
-          <div className="flex items-center justify-between text-xs text-zinc-400">
-            <span>{canViewCostData ? 'Saldo Contas & Estoque' : 'Atendimentos da Carteira'}</span>
-            <span className="font-mono tabular-nums text-amber-400 font-medium">
+        <div className="group relative overflow-hidden bg-gradient-to-br from-[#18150f] via-[#111114] to-[#1a1308] border border-amber-500/40 hover:border-amber-400/80 rounded-xl p-5 shadow-sm hover:shadow-[0_14px_34px_-16px_rgba(245,158,11,0.48)] transition-all duration-300 ease-out hover:-translate-y-1 tf-card-enter tf-delay-4">
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent opacity-60 group-hover:opacity-100 transition-opacity duration-300" />
+          <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-amber-400/15 blur-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+          <div className="relative flex items-center justify-between text-xs text-zinc-400">
+            <span className="group-hover:text-amber-100 transition-colors">{canViewCostData ? 'Saldo Contas & Estoque' : 'Atendimentos da Carteira'}</span>
+            <span className="font-mono tabular-nums text-amber-300 font-medium bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
               {canViewCostData ? `${inventoryMetrics.totalPiecesInStock} peças` : `${appointmentsCount} atend.`}
             </span>
           </div>
-          <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
+          <p className="relative font-mono tabular-nums text-2xl font-bold text-white mt-2.5 tracking-tight group-hover:text-amber-50 transition-colors">
             {canViewCostData ? formatCurrencyBRL(metrics.consolidatedBalance) : completedAppointmentsCount}
           </p>
           {canViewCostData ? (
-            <p className="text-xs text-zinc-500 mt-2">
+            <p className="relative text-xs text-zinc-500 mt-2">
               Estoque (venda): <span className="font-mono tabular-nums text-amber-400 font-medium">{formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}</span> · Mkp {formatPercent(inventoryMetrics.averageMarkupPct)}
             </p>
           ) : (
-            <p className="text-xs text-zinc-500 mt-2">Atendimentos concluídos</p>
+            <p className="relative text-xs text-zinc-500 mt-2">Atendimentos concluídos</p>
           )}
         </div>
       </section>
 
       {/* Secondary Financial Ratios Bar */}
-      {canViewCostData && <section className="bg-[#111114] border border-zinc-800 rounded-xl px-5 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-        <div>
+      {canViewCostData && <section className="bg-gradient-to-r from-[#111114] via-[#131318] to-[#111114] border border-zinc-800/90 hover:border-zinc-700 transition-colors duration-300 rounded-xl px-5 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 tf-card-enter tf-delay-5">
+        <div className="rounded-lg p-1.5 -m-1.5 transition-colors duration-200 hover:bg-zinc-900/60">
           <p className="text-xs text-zinc-500">Previsão 30 dias</p>
           <p className="font-mono tabular-nums text-sm font-semibold text-white mt-0.5">
             {formatCurrencyBRL(metrics.forecast30Days)}
           </p>
         </div>
-        <div>
+        <div className="rounded-lg p-1.5 -m-1.5 transition-colors duration-200 hover:bg-zinc-900/60">
           <p className="text-xs text-zinc-500">Previsão 60 / 90d</p>
           <p className="font-mono tabular-nums text-sm font-semibold text-white mt-0.5">
             {formatCompactBRL(metrics.forecast60Days)} / {formatCompactBRL(metrics.forecast90Days)}
           </p>
         </div>
-        <div>
+        <div className="rounded-lg p-1.5 -m-1.5 transition-colors duration-200 hover:bg-zinc-900/60">
           <p className="text-xs text-zinc-500">PMR / DSO</p>
           <p className="font-mono tabular-nums text-sm font-semibold text-white mt-0.5">
             {metrics.pmrDays}d / {metrics.dsoDays}d
           </p>
         </div>
-        <div>
+        <div className="rounded-lg p-1.5 -m-1.5 transition-colors duration-200 hover:bg-zinc-900/60">
           <p className="text-xs text-zinc-500">Resultado Líquido</p>
           <p className={`font-mono tabular-nums text-sm font-semibold mt-0.5 ${metrics.netResultPaid >= 0 ? 'text-emerald-400' : 'text-red-500'}`}>
             {formatCurrencyBRL(metrics.netResultPaid)} ({formatPercent(metrics.netMarginPct)})
           </p>
         </div>
-        <div>
+        <div className="rounded-lg p-1.5 -m-1.5 transition-colors duration-200 hover:bg-zinc-900/60">
           <p className="text-xs text-zinc-500">Lucro Potencial Estoque</p>
           <p className="font-mono tabular-nums text-sm font-semibold text-emerald-400 mt-0.5">
             {formatCurrencyBRL(inventoryMetrics.potentialGrossProfit)}
           </p>
         </div>
-        <div>
+        <div className="rounded-lg p-1.5 -m-1.5 transition-colors duration-200 hover:bg-zinc-900/60">
           <p className="text-xs text-zinc-500">Ponto de Equilíbrio</p>
           <p className="font-mono tabular-nums text-sm font-semibold text-amber-400 mt-0.5">
             {formatCurrencyBRL(metrics.breakEvenPoint)}

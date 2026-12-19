@@ -206,3 +206,214 @@ export function printExecutiveBoutiqueReport(params: {
     }, 250);
   }
 }
+
+export function printSaleOrReceiptVoucher(params: {
+  businessName: string;
+  voucherType: string;
+  code: string;
+  date: string;
+  clientName: string;
+  sellerName: string;
+  paymentMethodLabel: string;
+  statusLabel: string;
+  description: string;
+  amountBRL: number;
+  grossAmountBRL?: number;
+  discountBRL?: number;
+  interestBRL?: number;
+  notes?: string;
+}): void {
+  const html = `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Comprovante ${escapeHtml(params.code)}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; color: #111827; padding: 28px; max-width: 520px; margin: 0 auto; }
+    .card { border: 2px solid #991b1b; border-radius: 12px; padding: 20px; }
+    .brand { font-size: 18px; font-weight: 800; color: #09090b; margin: 0; }
+    .sub { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #b45309; font-weight: 700; margin-top: 2px; }
+    .row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px dashed #d4d4d8; font-size: 13px; }
+    .total { display: flex; justify-content: space-between; margin-top: 14px; padding-top: 12px; border-top: 2px solid #18181b; font-size: 18px; font-weight: 800; color: #991b1b; }
+    .foot { margin-top: 18px; font-size: 11px; color: #52525b; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <p class="brand">${escapeHtml(params.businessName)}</p>
+    <p class="sub">Comprovante de ${escapeHtml(params.voucherType)} · ${escapeHtml(params.code)}</p>
+    <div style="margin-top:14px">
+      <div class="row"><span>Data</span><strong>${escapeHtml(formatDateBR(params.date))}</strong></div>
+      <div class="row"><span>Cliente</span><strong>${escapeHtml(params.clientName)}</strong></div>
+      <div class="row"><span>Vendedora</span><strong>${escapeHtml(params.sellerName || 'Loja')}</strong></div>
+      <div class="row"><span>Pagamento</span><strong>${escapeHtml(params.paymentMethodLabel)}</strong></div>
+      <div class="row"><span>Status</span><strong>${escapeHtml(params.statusLabel)}</strong></div>
+    </div>
+    <p style="font-size:12px;color:#27272a;margin:14px 0"><strong>Detalhes:</strong> ${escapeHtml(params.description)}</p>
+    ${typeof params.grossAmountBRL === 'number' && params.grossAmountBRL !== params.amountBRL ? `<div class="row"><span>Valor Bruto</span><span>${escapeHtml(formatCurrencyBRL(params.grossAmountBRL))}</span></div>` : ''}
+    ${typeof params.discountBRL === 'number' && params.discountBRL > 0 ? `<div class="row"><span>Desconto</span><span>- ${escapeHtml(formatCurrencyBRL(params.discountBRL))}</span></div>` : ''}
+    ${typeof params.interestBRL === 'number' && params.interestBRL > 0 ? `<div class="row"><span>Juros / Multa</span><span>+ ${escapeHtml(formatCurrencyBRL(params.interestBRL))}</span></div>` : ''}
+    ${params.notes ? `<p style="font-size:11px;color:#52525b;margin:8px 0">Obs: ${escapeHtml(params.notes)}</p>` : ''}
+    <div class="total"><span>VALOR LÍQUIDO</span><span>${escapeHtml(formatCurrencyBRL(params.amountBRL))}</span></div>
+    <p class="foot">Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))} · Registro auditável Gestão Toque Final</p>
+  </div>
+</body>
+</html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc && iframe.contentWindow) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => document.body.removeChild(iframe), 1000);
+    }, 150);
+  }
+}
+
+export interface PrintableLedgerRow {
+  dateTimeLabel: string;
+  kindLabel: string;
+  code: string;
+  clientName: string;
+  sellerName: string;
+  description: string;
+  paymentMethodLabel: string;
+  statusLabel: string;
+  grossBRL: number;
+  discountBRL: number;
+  interestBRL: number;
+  netBRL: number;
+  notes?: string;
+}
+
+export function printLedgerStatementReport(params: {
+  businessName: string;
+  periodLabel: string;
+  filterSummary: string;
+  totals: {
+    soldBRL: number;
+    receivedBRL: number;
+    discountBRL: number;
+    interestBRL: number;
+    netBalanceBRL: number;
+  };
+  rows: PrintableLedgerRow[];
+}): void {
+  const rowsHtml = params.rows
+    .map(
+      (r) => `
+      <tr>
+        <td>${escapeHtml(r.dateTimeLabel)}</td>
+        <td><strong>${escapeHtml(r.kindLabel)}</strong></td>
+        <td style="font-family:monospace">${escapeHtml(r.code)}</td>
+        <td>${escapeHtml(r.clientName)}</td>
+        <td>${escapeHtml(r.sellerName)}</td>
+        <td>${escapeHtml(r.description)}</td>
+        <td>${escapeHtml(r.paymentMethodLabel)}</td>
+        <td>${escapeHtml(r.statusLabel)}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.grossBRL))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.discountBRL))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.interestBRL))}</td>
+        <td style="text-align:right;font-family:monospace;font-weight:700">${escapeHtml(formatCurrencyBRL(r.netBRL))}</td>
+        <td>${escapeHtml(r.notes || '—')}</td>
+      </tr>`
+    )
+    .join('');
+
+  const html = `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Livro Diário — ${escapeHtml(params.businessName)}</title>
+  <style>
+    @page { size: landscape; margin: 12mm; }
+    body { font-family: system-ui, -apple-system, sans-serif; color: #111827; font-size: 10px; margin: 0; }
+    h1 { font-size: 18px; margin: 0 0 2px; color: #09090b; }
+    .meta { color: #52525b; margin-bottom: 10px; font-size: 11px; }
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+    .kpi { border: 1px solid #d4d4d8; border-radius: 8px; padding: 8px 10px; background: #fafafa; }
+    .kpi span { display: block; font-size: 9px; text-transform: uppercase; letter-spacing: 0.08em; color: #52525b; }
+    .kpi strong { font-size: 13px; color: #991b1b; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #e4e4e7; padding: 5px 6px; text-align: left; vertical-align: top; }
+    th { background: #18181b; color: #f59e0b; font-size: 9px; text-transform: uppercase; letter-spacing: 0.05em; }
+    tr:nth-child(even) td { background: #fafafa; }
+    tfoot td { background: #f4f4f5; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(params.businessName)} — Livro Diário / Extrato</h1>
+  <div class="meta">Período: ${escapeHtml(params.periodLabel)} · ${escapeHtml(params.filterSummary)} · Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))}</div>
+  <div class="kpis">
+    <div class="kpi"><span>Total Vendido</span><strong>${escapeHtml(formatCurrencyBRL(params.totals.soldBRL))}</strong></div>
+    <div class="kpi"><span>Total Recebido</span><strong>${escapeHtml(formatCurrencyBRL(params.totals.receivedBRL))}</strong></div>
+    <div class="kpi"><span>Descontos</span><strong>${escapeHtml(formatCurrencyBRL(params.totals.discountBRL))}</strong></div>
+    <div class="kpi"><span>Juros / Multa</span><strong>${escapeHtml(formatCurrencyBRL(params.totals.interestBRL))}</strong></div>
+    <div class="kpi"><span>Saldo Líquido</span><strong>${escapeHtml(formatCurrencyBRL(params.totals.netBalanceBRL))}</strong></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Data / Hora</th>
+        <th>Tipo</th>
+        <th>Código</th>
+        <th>Cliente</th>
+        <th>Vendedora</th>
+        <th>Itens / Descrição</th>
+        <th>Pagamento</th>
+        <th>Parcelas / Status</th>
+        <th style="text-align:right">Bruto</th>
+        <th style="text-align:right">Desconto</th>
+        <th style="text-align:right">Juros/Multa</th>
+        <th style="text-align:right">Líquido</th>
+        <th>Obs / Comp.</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml || '<tr><td colspan="13" style="text-align:center">Nenhum lançamento no período filtrado.</td></tr>'}</tbody>
+    <tfoot>
+      <tr>
+        <td colspan="8">TOTAIS DO EXTRATO (${params.rows.length} registro(s))</td>
+        <td style="text-align:right">—</td>
+        <td style="text-align:right">${escapeHtml(formatCurrencyBRL(params.totals.discountBRL))}</td>
+        <td style="text-align:right">${escapeHtml(formatCurrencyBRL(params.totals.interestBRL))}</td>
+        <td style="text-align:right">${escapeHtml(formatCurrencyBRL(params.totals.netBalanceBRL))}</td>
+        <td>—</td>
+      </tr>
+    </tfoot>
+  </table>
+</body>
+</html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc && iframe.contentWindow) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => document.body.removeChild(iframe), 1200);
+    }, 200);
+  }
+}
+
+

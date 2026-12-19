@@ -6,6 +6,7 @@ import {
   BoutiqueProduct,
   CostType,
   ExcelColumnMapping,
+  ExcelImportMode,
   FinancialAccount,
   FinancialTransaction,
   InstallmentComputed,
@@ -25,30 +26,115 @@ import { addMonthsISO, diffDays, formatDateBR, todayISO } from './financeEngine'
 export interface LoadedWorkbook {
   fileName: string;
   sheetNames: string[];
-  sheets: Record<string, { headers: string[]; rows: Record<string, unknown>[] }>;
+  sheets: Record<string, { headers: string[]; rows: Record<string, unknown>[]; detectedHeaderRowIndex?: number }>;
+}
+
+export interface SpreadsheetValidationIssue {
+  rowNumber: number;
+  reason: string;
+  rawSummary: string;
+}
+
+function detectCsvDelimiter(text: string): string {
+  const sample = text.split(/\r?\n/).slice(0, 8).join('\n');
+  const count = (ch: string) => (sample.match(new RegExp(`\\${ch}`, 'g')) || []).length;
+  const semis = count(';');
+  const commas = count(',');
+  const tabs = count('\t');
+  if (tabs >= semis && tabs >= commas && tabs > 2) return '\t';
+  if (semis >= commas && semis > 0) return ';';
+  return ',';
+}
+
+function parseSheetWithSmartHeaders(ws: XLSX.WorkSheet): {
+  headers: string[];
+  rows: Record<string, unknown>[];
+  detectedHeaderRowIndex: number;
+} {
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+    header: 1,
+    defval: '',
+    raw: true,
+  });
+  let headerRowIdx = 0;
+  let bestScore = -1;
+  const maxScan = Math.min(8, matrix.length);
+  for (let i = 0; i < maxScan; i += 1) {
+    const row = matrix[i] ?? [];
+    const nonEmptyCells = row.filter((cell) => String(cell ?? '').trim().length > 0);
+    const textCells = nonEmptyCells.filter((cell) => isNaN(Number(String(cell).replace(',', '.'))));
+    const score = nonEmptyCells.length * 2 + textCells.length;
+    if (nonEmptyCells.length >= 2 && score > bestScore) {
+      bestScore = score;
+      headerRowIdx = i;
+    }
+  }
+
+  const rawHeaderRow = matrix[headerRowIdx] ?? [];
+  const usedHeaders = new Set<string>();
+  const headers: string[] = rawHeaderRow.map((cell, idx) => {
+    const base = String(cell ?? '').trim() || `Coluna_${idx + 1}`;
+    let candidate = base;
+    let suffix = 2;
+    while (usedHeaders.has(candidate)) {
+      candidate = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    usedHeaders.add(candidate);
+    return candidate;
+  });
+
+  const rows: Record<string, unknown>[] = [];
+  for (let r = headerRowIdx + 1; r < matrix.length; r += 1) {
+    const rawRow = matrix[r] ?? [];
+    const hasAnyValue = rawRow.some((cell) => String(cell ?? '').trim().length > 0);
+    if (!hasAnyValue) continue;
+    const obj: Record<string, unknown> = {};
+    headers.forEach((h, cIdx) => {
+      obj[h] = rawRow[cIdx] ?? '';
+    });
+    rows.push(obj);
+  }
+
+  return {
+    headers: headers.filter((h) => !h.startsWith('Coluna_') || rows.some((r) => String(r[h] ?? '').trim())),
+    rows,
+    detectedHeaderRowIndex: headerRowIdx,
+  };
 }
 
 export async function readSpreadsheetFile(file: File): Promise<LoadedWorkbook> {
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
-  const sheets: Record<string, { headers: string[]; rows: Record<string, unknown>[] }> = {};
+  const isCsv = file.name.toLowerCase().endsWith('.csv');
+  let workbook: XLSX.WorkBook;
+
+  if (isCsv) {
+    const buffer = await file.arrayBuffer();
+    let text = new TextDecoder('utf-8').decode(buffer).replace(/^\uFEFF/, '');
+    // Handle common Brazilian Windows-1252 CSV encoding fallback when replacement chars appear
+    if (text.includes('\uFFFD')) {
+      try {
+        text = new TextDecoder('windows-1252').decode(buffer);
+      } catch {
+        // Keep utf-8 fallback
+      }
+    }
+    const delimiter = detectCsvDelimiter(text);
+    workbook = XLSX.read(text, {
+      type: 'string',
+      FS: delimiter,
+      raw: true,
+      cellDates: true,
+    });
+  } else {
+    const buffer = await file.arrayBuffer();
+    workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+  }
+
+  const sheets: Record<string, { headers: string[]; rows: Record<string, unknown>[]; detectedHeaderRowIndex?: number }> = {};
 
   for (const sheetName of workbook.SheetNames) {
     const ws = workbook.Sheets[sheetName];
-    const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, {
-      defval: '',
-      raw: true,
-    });
-    const headerSet = new Set<string>();
-    for (const row of jsonRows) {
-      Object.keys(row).forEach((k) => {
-        if (k && !k.startsWith('__EMPTY')) headerSet.add(k);
-      });
-    }
-    sheets[sheetName] = {
-      headers: Array.from(headerSet),
-      rows: jsonRows,
-    };
+    sheets[sheetName] = parseSheetWithSmartHeaders(ws);
   }
 
   return {
@@ -56,6 +142,48 @@ export async function readSpreadsheetFile(file: File): Promise<LoadedWorkbook> {
     sheetNames: workbook.SheetNames,
     sheets,
   };
+}
+
+export function detectImportModeFromSheet(sheetName: string, headers: string[]): ExcelImportMode {
+  const normSheet = normalizeHeader(sheetName);
+  const normHeaders = headers.map(normalizeHeader);
+  const hasAny = (keys: string[]) => keys.some((k) => normHeaders.some((h) => h.includes(k)));
+
+  if (normSheet.includes('produt') || normSheet.includes('catalog') || normSheet.includes('estoqu') || normSheet.includes('peca')) {
+    return 'products';
+  }
+  if (normSheet.includes('client') || normSheet.includes('ficha')) {
+    return 'clients';
+  }
+  if (normSheet.includes('vendedor') || normSheet.includes('equipe')) {
+    return 'sellers';
+  }
+  if (normSheet.includes('conta') || normSheet.includes('dre') || normSheet.includes('despes') || normSheet.includes('fluxo')) {
+    return 'transactions';
+  }
+  if (normSheet.includes('parcela')) {
+    return 'installments_detailed';
+  }
+  if (normSheet.includes('promissor') || normSheet.includes('nota')) {
+    return 'notes_summary';
+  }
+
+  if (hasAny(['sku', 'ean', 'barcode', 'gtin', 'precovenda', 'estoque', 'manequim']) && hasAny(['peca', 'produto', 'tamanho'])) {
+    return 'products';
+  }
+  if (hasAny(['comissao', 'metamensal']) && hasAny(['vendedora', 'cargo'])) {
+    return 'sellers';
+  }
+  if (hasAny(['despesa', 'receita', 'tipocusto', 'centrodecusto'])) {
+    return 'transactions';
+  }
+  if (hasAny(['cpf', 'cnpj', 'endereco', 'manequim']) && !hasAny(['parcela', 'vencimento'])) {
+    return 'clients';
+  }
+  if (hasAny(['numparcela', 'nparcela'])) {
+    return 'installments_detailed';
+  }
+  return 'notes_summary';
 }
 
 function normalizeHeader(h: string): string {
@@ -100,13 +228,17 @@ export function autoDetectMapping(headers: string[]): ExcelColumnMapping {
     prodSku: findMatch(['sku', 'codigo', 'cod', 'referencia', 'ref']),
     prodBarcode: findMatch(['codigobarras', 'codigodebarras', 'ean', 'ean13', 'barcode', 'gtin', 'barras']),
     prodName: findMatch(['peca', 'produto', 'nome', 'item', 'roupa', 'descricao']),
-    prodCategory: findMatch(['categoria', 'colecao', 'linha', 'departamento']),
+    prodBrand: findMatch(['marca', 'grife', 'brand']),
+    prodCollection: findMatch(['colecao', 'linha', 'collection']),
+    prodSeason: findMatch(['estacao', 'temporada', 'season']),
+    prodCategory: findMatch(['categoria', 'departamento', 'grupo']),
     prodSize: findMatch(['tamanho', 'tam', 'grade']),
     prodColor: findMatch(['cor', 'tonalidade']),
-    prodSupplier: findMatch(['fornecedor', 'marca', 'fabricante']),
+    prodSupplier: findMatch(['fornecedor', 'fabricante', 'confeccao', 'marca']),
     prodCostPrice: findMatch(['custo', 'precocusto', 'valorcusto', 'cmv']),
     prodSalePrice: findMatch(['precovenda', 'venda', 'preco', 'valorvenda', 'valor']),
     prodStockQty: findMatch(['estoque', 'qtd', 'quantidade', 'saldo']),
+    prodMinStockQty: findMatch(['estoqueminimo', 'minimo', 'minstock']),
     clientEmail: findMatch(['email', 'correio']),
     clientSize: findMatch(['manequim', 'tamanho', 'tam', 'numeracao']),
     clientStyle: findMatch(['estilo', 'preferencia', 'perfil']),
@@ -380,9 +512,9 @@ export function buildImportPreviewTransactions(
     const rawAmount = parseBRLNumber(row[mapping.amount]);
     if (rawAmount === 0) return;
 
-    const description =
-      String(row[mapping.txDescription] ?? row[mapping.clientName] ?? '').trim() ||
-      `Lançamento #${idx + 1}`;
+    const rawDesc = String(row[mapping.txDescription] ?? '').trim();
+    const rawCounterparty = String(row[mapping.clientName] ?? '').trim();
+    const description = rawDesc || rawCounterparty || `Lançamento #${idx + 1}`;
     const rawType = String(row[mapping.txType] ?? '').toLowerCase();
     let type: TransactionType = rawAmount < 0 ? 'despesa' : 'receita';
     if (rawType.includes('desp') || rawType.includes('pag') || rawType.includes('said')) {
@@ -431,33 +563,81 @@ export function buildImportPreviewProducts(
   const list: ParsedProductPreview[] = [];
 
   rows.forEach((row, idx) => {
-    const name = String(row[mapping.prodName] ?? row[mapping.clientName] ?? '').trim();
+    const rawName = String(row[mapping.prodName] ?? '').trim();
+    const fallbackName = String(row[mapping.clientName] ?? '').trim();
+    const name = rawName || fallbackName;
     if (!name) return;
 
     const costPrice = Math.max(0, parseBRLNumber(row[mapping.prodCostPrice]));
-    const rawSale = parseBRLNumber(row[mapping.prodSalePrice] ?? row[mapping.amount]);
+    const rawSalePrimary = parseBRLNumber(row[mapping.prodSalePrice]);
+    const rawSaleFallback = parseBRLNumber(row[mapping.amount]);
+    const rawSale = rawSalePrimary > 0 ? rawSalePrimary : rawSaleFallback;
     const salePrice = rawSale > 0 ? rawSale : Number((costPrice * 2.2).toFixed(2)) || 1;
     const stockQty = Math.max(0, Math.round(parseBRLNumber(row[mapping.prodStockQty])));
+    const rawMin = mapping.prodMinStockQty ? Math.round(parseBRLNumber(row[mapping.prodMinStockQty])) : 2;
+    const minStockQty = Math.max(0, rawMin > 0 ? rawMin : 2);
     const sku = String(row[mapping.prodSku] ?? '').trim().slice(0, 40) || `TF-${String(idx + 1).padStart(3, '0')}`;
     const rawBarcode = String(row[mapping.prodBarcode] ?? '').trim().slice(0, 64);
+    const brand = String(row[mapping.prodBrand] ?? '').trim().slice(0, 80);
+    const supplier = String(row[mapping.prodSupplier] ?? '').trim().slice(0, 120) || brand || 'Fornecedor Geral';
 
     list.push({
       tempId: `prod_row_${idx}`,
       sku,
       barcode: rawBarcode || `7898600${String(100000 + idx).slice(-6)}`,
       name: name.slice(0, 140),
+      brand: brand || supplier,
+      collection: String(row[mapping.prodCollection] ?? '').trim().slice(0, 80) || 'Essencial',
+      season: String(row[mapping.prodSeason] ?? '').trim().slice(0, 60) || 'Atemporal',
       category: String(row[mapping.prodCategory] ?? '').trim().slice(0, 120) || 'Vestuário',
-      size: String(row[mapping.prodSize] ?? '').trim().slice(0, 40) || 'Único',
+      size: (String(row[mapping.prodSize] ?? '').trim() || 'Único').slice(0, 20),
       color: String(row[mapping.prodColor] ?? '').trim().slice(0, 40),
-      supplier: String(row[mapping.prodSupplier] ?? '').trim().slice(0, 120),
+      supplier,
       costPrice: Number(costPrice.toFixed(2)),
       salePrice: Number(salePrice.toFixed(2)),
       stockQty,
-      minStockQty: 2,
+      minStockQty,
     });
   });
 
   return list;
+}
+
+export function validateSpreadsheetRows(
+  rows: Record<string, unknown>[],
+  mapping: ExcelColumnMapping,
+  mode: ExcelImportMode
+): SpreadsheetValidationIssue[] {
+  const issues: SpreadsheetValidationIssue[] = [];
+  rows.forEach((row, idx) => {
+    const rowNumber = idx + 2;
+    const summary = Object.values(row)
+      .map((v) => String(v ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(' · ')
+      .slice(0, 90);
+
+    if (mode === 'notes_summary' || mode === 'installments_detailed') {
+      const name = String(row[mapping.clientName] ?? '').trim();
+      const amount = parseBRLNumber(row[mapping.amount]);
+      if (!name) issues.push({ rowNumber, reason: 'Nome do cliente vazio', rawSummary: summary || '(linha vazia)' });
+      else if (amount <= 0) issues.push({ rowNumber, reason: 'Valor da nota zerado ou inválido', rawSummary: summary });
+    } else if (mode === 'products') {
+      const name = String(row[mapping.prodName] ?? '').trim() || String(row[mapping.clientName] ?? '').trim();
+      if (!name) issues.push({ rowNumber, reason: 'Nome da peça/produto vazio', rawSummary: summary || '(linha vazia)' });
+    } else if (mode === 'clients') {
+      const name = String(row[mapping.clientName] ?? '').trim();
+      if (!name) issues.push({ rowNumber, reason: 'Nome do cliente vazio', rawSummary: summary || '(linha vazia)' });
+    } else if (mode === 'transactions') {
+      const amt = parseBRLNumber(row[mapping.amount]);
+      if (amt === 0) issues.push({ rowNumber, reason: 'Valor do lançamento zerado ou inválido', rawSummary: summary || '(linha vazia)' });
+    } else if (mode === 'sellers') {
+      const name = String(row[mapping.sellerName] ?? '').trim() || String(row[mapping.clientName] ?? '').trim();
+      if (!name) issues.push({ rowNumber, reason: 'Nome da vendedora vazio', rawSummary: summary || '(linha vazia)' });
+    }
+  });
+  return issues;
 }
 
 export function buildImportPreviewClients(
@@ -674,6 +854,9 @@ export function exportFullBoutiqueWorkbook(params: {
     wb,
     XLSX.utils.json_to_sheet(
       params.products.map((p) => ({
+        Marca: p.brand || p.supplier || 'Toque Final',
+        Coleção: p.collection || 'Essencial',
+        Estação: p.season || 'Atemporal',
         SKU: p.sku,
         'Código de Barras': p.barcode || '',
         Peça: p.name,
@@ -788,6 +971,9 @@ export function downloadExcelTemplate(): void {
   ];
   const sampleProducts = [
     {
+      Marca: 'Toque Final',
+      Coleção: 'Primavera Verão',
+      Estação: 'Verão',
       SKU: 'TF-VES-01',
       'Código de Barras': '7898600100011',
       Peça: 'Vestido Midi Linho Francês',
@@ -798,6 +984,7 @@ export function downloadExcelTemplate(): void {
       Custo: 185.0,
       'Preço Venda': 429.0,
       Estoque: 6,
+      'Estoque Mínimo': 2,
     },
   ];
   const sampleClients = [

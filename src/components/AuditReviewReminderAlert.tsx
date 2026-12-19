@@ -15,6 +15,8 @@ export const AuditReviewReminderAlert: React.FC<AuditReviewReminderAlertProps> =
   onOpenAudit,
   onMarkReviewed,
 }) => {
+  const [marking, setMarking] = React.useState(false);
+
   if (!evaluation.isOverdue) return null;
 
   const hasBlocked = evaluation.blockedCount > 0;
@@ -22,6 +24,16 @@ export const AuditReviewReminderAlert: React.FC<AuditReviewReminderAlertProps> =
     evaluation.daysSinceReview !== null
       ? `Logs de auditoria da ${businessName} sem revisão há ${evaluation.daysSinceReview} dia(s)`
       : `Revisão periódica de segurança e auditoria pendente (${evaluation.pendingReviewCount} evento(s))`;
+
+  const handleMark = async () => {
+    if (marking) return;
+    setMarking(true);
+    try {
+      await onMarkReviewed();
+    } finally {
+      setMarking(false);
+    }
+  };
 
   return (
     <section
@@ -56,11 +68,12 @@ export const AuditReviewReminderAlert: React.FC<AuditReviewReminderAlertProps> =
         </button>
         <button
           type="button"
-          onClick={() => void onMarkReviewed()}
-          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 rounded-lg"
+          disabled={marking}
+          onClick={() => void handleMark()}
+          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded-lg"
         >
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-          Marcar Revisado Agora
+          {marking ? 'Confirmando...' : 'Marcar Revisado Agora'}
         </button>
       </div>
     </section>

@@ -38,6 +38,7 @@ import {
   FinancialTransaction,
   RecurringFinancialEntry,
   SaleTransactionRecord,
+  StoreStructuralSettings,
   TransactionStatus,
   TransactionType,
 } from '../types/finance';
@@ -49,6 +50,7 @@ import {
   formatPercent,
   todayISO,
 } from '../lib/financeEngine';
+import { computeStructuralFinanceSummary } from '../lib/structuralFinance';
 import { downloadCashShiftClosingPdf } from '../lib/pdfReport';
 
 interface AccountsControlViewProps {
@@ -57,6 +59,9 @@ interface AccountsControlViewProps {
   metrics: FinancialMetrics;
   efficiencyTips: EfficiencyTipItem[];
   canOperateCashRegister?: boolean;
+  structuralSettings?: StoreStructuralSettings;
+  storeMonthlyHours?: number;
+  onOpenStructuralSettings?: () => void;
   cashShifts?: CashRegisterShift[];
   reconciliations?: AcquirerReconciliation[];
   recurringEntries?: RecurringFinancialEntry[];
@@ -107,6 +112,9 @@ export const AccountsControlView: React.FC<AccountsControlViewProps> = ({
   metrics,
   efficiencyTips,
   canOperateCashRegister = true,
+  structuralSettings,
+  storeMonthlyHours = 176,
+  onOpenStructuralSettings,
   cashShifts = [],
   reconciliations = [],
   recurringEntries = [],
@@ -132,6 +140,27 @@ export const AccountsControlView: React.FC<AccountsControlViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteAccountId, setConfirmDeleteAccountId] = useState<string | null>(null);
   const [copiedTipId, setCopiedTipId] = useState<string | null>(null);
+  const [simFixedCutPct, setSimFixedCutPct] = useState(10);
+  const [simFeeCutPts, setSimFeeCutPts] = useState(1.0);
+
+  const structuralSummary = useMemo(
+    () => (structuralSettings ? computeStructuralFinanceSummary(structuralSettings, storeMonthlyHours) : null),
+    [structuralSettings, storeMonthlyHours]
+  );
+
+  const simSavings = useMemo(() => {
+    const fixedBase = structuralSummary?.totalFixedMonthlyBRL ?? metrics.fixedCostsTotal;
+    const revBase = Math.max(metrics.totalRevenuePaid, structuralSettings?.monthlyRevenueGoal ?? 0, 1);
+    const fixedMonthlyGain = fixedBase * (simFixedCutPct / 100);
+    const varMonthlyGain = revBase * (simFeeCutPts / 100);
+    const totalMonthlyGain = fixedMonthlyGain + varMonthlyGain;
+    return {
+      fixedMonthlyGain,
+      varMonthlyGain,
+      totalMonthlyGain,
+      totalAnnualGain: totalMonthlyGain * 12,
+    };
+  }, [metrics.fixedCostsTotal, metrics.totalRevenuePaid, simFeeCutPts, simFixedCutPct, structuralSettings?.monthlyRevenueGoal, structuralSummary?.totalFixedMonthlyBRL]);
 
   // New Account state
   const [accName, setAccName] = useState('');
@@ -377,6 +406,103 @@ export const AccountsControlView: React.FC<AccountsControlViewProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          </section>
+
+          {/* Otimizador de Custos Fixos & Variáveis + Simulador de Economia */}
+          <section className="bg-[#111114] border border-amber-500/35 rounded-xl p-5 space-y-4 tf-card-enter">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400">
+                  Otimização Estrutural · Fixos &amp; Variáveis
+                </span>
+                <h3 className="font-display text-base font-bold text-white mt-0.5">
+                  Raio-X de Custos &amp; Simulador de Economia no Lucro Líquido
+                </h3>
+              </div>
+              {onOpenStructuralSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenStructuralSettings}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Editar Custos Estruturais &amp; Metas
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
+              <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3.5 tf-card-lift">
+                <p className="text-zinc-400">Fixo Orçado vs. Realizado</p>
+                <p className="font-mono tabular-nums text-base font-bold text-white mt-1">
+                  {formatCurrencyBRL(structuralSummary?.totalFixedMonthlyBRL ?? metrics.fixedCostsTotal)}
+                </p>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Realizado: <span className="font-mono text-red-400">{formatCurrencyBRL(metrics.fixedCostsTotal)}</span>
+                </p>
+              </div>
+              <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3.5 tf-card-lift">
+                <p className="text-zinc-400">Deduções Variáveis (%) &amp; Contrib.</p>
+                <p className="font-mono tabular-nums text-base font-bold text-amber-300 mt-1">
+                  {structuralSummary ? formatPercent(structuralSummary.totalVariableDeductionsPercent) : '—'}
+                </p>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Margem contrib.: <span className="font-mono text-emerald-400">{structuralSummary ? formatPercent(structuralSummary.contributionMarginPercent) : formatPercent(metrics.netMarginPct)}</span>
+                </p>
+              </div>
+              <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3.5 tf-card-lift">
+                <p className="text-zinc-400">Custo-Hora Loja / Break-Even</p>
+                <p className="font-mono tabular-nums text-base font-bold text-white mt-1">
+                  {structuralSummary ? `${formatCurrencyBRL(structuralSummary.fixedCostPerHourBRL)}/h` : formatCurrencyBRL(metrics.breakEvenPoint)}
+                </p>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Equilíbrio: <span className="font-mono text-amber-400">{formatCurrencyBRL(structuralSummary?.breakEvenRevenueBRL ?? metrics.breakEvenPoint)}</span>
+                </p>
+              </div>
+              <div className="bg-emerald-950/30 border border-emerald-500/35 rounded-lg p-3.5 tf-card-lift">
+                <p className="text-emerald-200">Ganho Simulado / Ano</p>
+                <p className="font-mono tabular-nums text-base font-bold text-emerald-400 mt-1">
+                  +{formatCurrencyBRL(simSavings.totalAnnualGain)}
+                </p>
+                <p className="text-[11px] text-emerald-300/80 mt-0.5">
+                  +{formatCurrencyBRL(simSavings.totalMonthlyGain)} / mês no bolso
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
+              <label className="bg-[#18181B] border border-zinc-800 rounded-lg p-3 space-y-2 block">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300 font-medium">Redução nos Custos Fixos</span>
+                  <span className="font-mono text-amber-300 font-bold">-{simFixedCutPct}% ({formatCurrencyBRL(simSavings.fixedMonthlyGain)}/mês)</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={30}
+                  step={1}
+                  value={simFixedCutPct}
+                  onChange={(e) => setSimFixedCutPct(Number(e.target.value))}
+                  className="w-full accent-amber-400"
+                />
+              </label>
+
+              <label className="bg-[#18181B] border border-zinc-800 rounded-lg p-3 space-y-2 block">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-300 font-medium">Economia em Taxas/Impostos/Variáveis</span>
+                  <span className="font-mono text-emerald-400 font-bold">-{simFeeCutPts.toFixed(1)} p.p. ({formatCurrencyBRL(simSavings.varMonthlyGain)}/mês)</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={5}
+                  step={0.5}
+                  value={simFeeCutPts}
+                  onChange={(e) => setSimFeeCutPts(Number(e.target.value))}
+                  className="w-full accent-emerald-400"
+                />
+              </label>
             </div>
           </section>
 

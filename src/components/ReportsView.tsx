@@ -1,11 +1,23 @@
-import React from 'react';
-import { Download, FileJson, Printer } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { Check, Download, FileJson, FileSpreadsheet, Printer, TrendingUp } from 'lucide-react';
 import {
   BoutiqueAppointment,
   BoutiqueClient,
   BoutiqueConsignment,
   BoutiqueInventoryMetrics,
   BoutiqueProduct,
+  BoutiqueSeller,
   ClientScoreSummary,
   ClientSummary,
   FinancialAccount,
@@ -13,8 +25,9 @@ import {
   FinancialTransaction,
   InstallmentComputed,
   PromissoryNote,
+  SaleTransactionRecord,
 } from '../types/finance';
-import { formatCurrencyBRL, formatDateBR, formatPercent } from '../lib/financeEngine';
+import { formatCurrencyBRL, formatDateBR, formatPercent, todayISO } from '../lib/financeEngine';
 import { SCORE_TIER_META } from '../lib/clientScoreEngine';
 import { exportFullBoutiqueWorkbook } from '../lib/excelEngine';
 import { exportFullJsonBackup, printExecutiveBoutiqueReport } from '../lib/reportExport';
@@ -38,6 +51,26 @@ interface ReportsViewProps {
   alerts30to45: InstallmentComputed[];
   alertMinDays: number;
   alertMaxDays: number;
+  saleRecords?: SaleTransactionRecord[];
+  sellers?: BoutiqueSeller[];
+}
+
+const TOOLTIP_STYLE = {
+  backgroundColor: '#111114',
+  border: '1px solid rgba(245, 158, 11, 0.45)',
+  borderRadius: '10px',
+  color: '#f4f4f5',
+  fontSize: '12px',
+};
+
+interface SellerMarginRow {
+  sellerName: string;
+  grossRevenueBRL: number;
+  costAndFeesBRL: number;
+  netProfitBRL: number;
+  netMarginPct: number;
+  salesCount: number;
+  commissionPct: number;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -57,7 +90,109 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   alerts30to45,
   alertMinDays,
   alertMaxDays,
+  saleRecords = [],
+  sellers = [],
 }) => {
+  const [selectedMarginMonth, setSelectedMarginMonth] = useState<string>(todayISO().slice(0, 7));
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>([todayISO().slice(0, 7)]);
+    for (const s of saleRecords) {
+      if (s.saleDate && s.saleDate.length >= 7) set.add(s.saleDate.slice(0, 7));
+    }
+    for (const t of transactions) {
+      const d = t.paidDate || t.dueDate;
+      if (d && d.length >= 7) set.add(d.slice(0, 7));
+    }
+    return [...set].sort((a, b) => b.localeCompare(a));
+  }, [saleRecords, transactions]);
+
+  const sellerNetMarginData = useMemo<SellerMarginRow[]>(() => {
+    const avgCostRatio =
+      inventoryMetrics.inventoryRetailValue > 0
+        ? Math.min(0.85, Math.max(0.25, inventoryMetrics.inventoryCostValue / inventoryMetrics.inventoryRetailValue))
+        : 0.45;
+    const sellerCommMap = new Map(
+      sellers.map((s) => [s.name.trim().toLowerCase(), s.commissionPercent || 5])
+    );
+
+    const map = new Map<string, SellerMarginRow>();
+    const ensure = (rawName: string) => {
+      const name = rawName.trim() || 'Consultora Boutique';
+      const key = name.toLowerCase();
+      let row = map.get(key);
+      if (!row) {
+        row = {
+          sellerName: name,
+          grossRevenueBRL: 0,
+          costAndFeesBRL: 0,
+          netProfitBRL: 0,
+          netMarginPct: 0,
+          salesCount: 0,
+          commissionPct: sellerCommMap.get(key) ?? 5,
+        };
+        map.set(key, row);
+      }
+      return row;
+    };
+
+    for (const s of sellers.filter((sel) => sel.active)) {
+      ensure(s.name);
+    }
+
+    const matchesMonth = (dateStr?: string) =>
+      selectedMarginMonth === 'todos' || (dateStr || '').startsWith(selectedMarginMonth);
+
+    const countedSaleCodes = new Set<string>();
+    for (const sale of saleRecords) {
+      if (sale.status === 'cancelada' || !matchesMonth(sale.saleDate)) continue;
+      const row = ensure(sale.sellerName);
+      const revenue = sale.finalTotalBRL;
+      const costAndFees = sale.estimatedCostBRL + sale.estimatedFeesAndCommissionBRL;
+      const profit = sale.estimatedNetProfitBRL;
+      row.grossRevenueBRL += revenue;
+      row.costAndFeesBRL += costAndFees;
+      row.netProfitBRL += profit;
+      row.salesCount += 1;
+      countedSaleCodes.add(sale.saleCode);
+    }
+
+    // Add direct revenue transactions not already represented in saleRecords
+    for (const tx of transactions) {
+      if (tx.type !== 'receita' || tx.status !== 'pago' || tx.installmentId || !tx.sellerName) continue;
+      if (!matchesMonth(tx.paidDate || tx.dueDate)) continue;
+      let dup = false;
+      for (const code of countedSaleCodes) {
+        if (code && tx.description.includes(code)) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) continue;
+      const row = ensure(tx.sellerName);
+      const estCost = tx.amount * avgCostRatio;
+      const estComm = tx.amount * (row.commissionPct / 100);
+      const estProfit = tx.amount - estCost - estComm;
+      row.grossRevenueBRL += tx.amount;
+      row.costAndFeesBRL += estCost + estComm;
+      row.netProfitBRL += estProfit;
+      row.salesCount += 1;
+    }
+
+    return [...map.values()]
+      .map((r) => ({
+        ...r,
+        grossRevenueBRL: Number(r.grossRevenueBRL.toFixed(2)),
+        costAndFeesBRL: Number(r.costAndFeesBRL.toFixed(2)),
+        netProfitBRL: Number(r.netProfitBRL.toFixed(2)),
+        netMarginPct:
+          r.grossRevenueBRL > 0
+            ? Number(((r.netProfitBRL / r.grossRevenueBRL) * 100).toFixed(1))
+            : 0,
+      }))
+      .sort((a, b) => b.netMarginPct - a.netMarginPct || b.netProfitBRL - a.netProfitBRL);
+  }, [inventoryMetrics.inventoryCostValue, inventoryMetrics.inventoryRetailValue, saleRecords, selectedMarginMonth, sellers, transactions]);
+
   const metricGroups = [
     {
       title: 'Indicadores da Carteira de Notas Promissórias',
@@ -113,6 +248,133 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     },
   ];
 
+  const [csvExportedInfo, setCsvExportedInfo] = useState<string | null>(null);
+
+  const handleExportAnalyticalCsv = () => {
+    const esc = (v: unknown) => {
+      const raw = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const lines: string[] = [
+      ['SEÇÃO', 'INDICADOR / REGISTRO', 'DETALHE 1', 'DETALHE 2', 'DETALHE 3', 'VALOR'].map(esc).join(';'),
+    ];
+
+    for (const g of metricGroups) {
+      for (const it of g.items) {
+        lines.push([g.title, it.label, '', '', '', it.value].map(esc).join(';'));
+      }
+    }
+
+    lines.push(['MARGEM POR VENDEDORA', `Período: ${selectedMarginMonth}`, 'Vendas', 'Receita (R$)', 'Lucro Líquido (R$)', 'Margem (%)'].map(esc).join(';'));
+    for (const s of sellerNetMarginData) {
+      lines.push(
+        [
+          'MARGEM POR VENDEDORA',
+          s.sellerName,
+          s.salesCount,
+          s.grossRevenueBRL.toFixed(2).replace('.', ','),
+          s.netProfitBRL.toFixed(2).replace('.', ','),
+          s.netMarginPct.toFixed(1).replace('.', ',') + '%',
+        ].map(esc).join(';')
+      );
+    }
+
+    lines.push(['CLIENTES', 'Cliente', 'Score', 'Emitido (R$)', 'Pago (R$)', 'Em Atraso (R$)'].map(esc).join(';'));
+    for (const c of clientSummaries) {
+      const sc = clientScores?.get(c.clientName.trim().toLowerCase());
+      lines.push(
+        [
+          'CLIENTES',
+          c.clientName,
+          sc ? `${sc.score}/1000 (${sc.tierLabel})` : '—',
+          c.totalIssued.toFixed(2).replace('.', ','),
+          c.totalPaid.toFixed(2).replace('.', ','),
+          c.overdueAmount.toFixed(2).replace('.', ','),
+        ].map(esc).join(';')
+      );
+    }
+
+    lines.push(['CATÁLOGO & ESTOQUE', 'SKU / Marca', 'Produto', 'Qtd', 'Custo Unit. (R$)', 'Venda Unit. (R$)'].map(esc).join(';'));
+    for (const p of products) {
+      lines.push(
+        [
+          'CATÁLOGO & ESTOQUE',
+          `${p.sku} · ${p.brand || 'Boutique'}`,
+          p.name,
+          p.stockQty,
+          (p.costPrice || 0).toFixed(2).replace('.', ','),
+          (p.salePrice || 0).toFixed(2).replace('.', ','),
+        ].map(esc).join(';')
+      );
+    }
+
+    lines.push(['LANÇAMENTOS DRE', 'Data', 'Tipo', 'Categoria', 'Descrição', 'Valor (R$)'].map(esc).join(';'));
+    for (const tx of transactions.slice(0, 200)) {
+      lines.push(
+        [
+          'LANÇAMENTOS DRE',
+          tx.paidDate || tx.dueDate,
+          tx.type,
+          tx.category,
+          tx.description,
+          tx.amount.toFixed(2).replace('.', ','),
+        ].map(esc).join(';')
+      );
+    }
+
+    const aging1to29 = installments.filter((i) => i.noteStatus !== 'cancelada' && i.remainingAmount > 0 && i.daysOverdue >= 1 && i.daysOverdue <= 29);
+    const aging30to45 = installments.filter((i) => i.noteStatus !== 'cancelada' && i.remainingAmount > 0 && i.daysOverdue >= 30 && i.daysOverdue <= 45);
+    const agingOver45 = installments.filter((i) => i.noteStatus !== 'cancelada' && i.remainingAmount > 0 && i.daysOverdue > 45);
+    lines.push(['AGING / INADIMPLÊNCIA', 'Faixa de Atraso', 'Parcelas', 'Clientes Únicos', 'Ticket Médio Atraso (R$)', 'Total em Aberto (R$)'].map(esc).join(';'));
+    [
+      { label: '1 a 29 dias', items: aging1to29 },
+      { label: '30 a 45 dias (Alerta)', items: aging30to45 },
+      { label: 'Acima de 45 dias (Crítico)', items: agingOver45 },
+    ].forEach((bucket) => {
+      const total = bucket.items.reduce((sum, i) => sum + i.remainingAmount, 0);
+      const uniqueClients = new Set(bucket.items.map((i) => i.clientName.trim().toLowerCase())).size;
+      const avg = bucket.items.length > 0 ? total / bucket.items.length : 0;
+      lines.push(
+        [
+          'AGING / INADIMPLÊNCIA',
+          bucket.label,
+          bucket.items.length,
+          uniqueClients,
+          avg.toFixed(2).replace('.', ','),
+          total.toFixed(2).replace('.', ','),
+        ].map(esc).join(';')
+      );
+    });
+
+    lines.push(['NOTAS PROMISSÓRIAS', 'Cliente', 'Emissão', 'Vendedora', 'Status', 'Total (R$)'].map(esc).join(';'));
+    for (const n of notes.slice(0, 200)) {
+      lines.push(
+        [
+          'NOTAS PROMISSÓRIAS',
+          n.clientName,
+          n.openingDate,
+          n.sellerName || 'Loja',
+          n.status,
+          n.totalAmount.toFixed(2).replace('.', ','),
+        ].map(esc).join(';')
+      );
+    }
+
+    const blob = new Blob(['\uFEFF', lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Relatorio_Analitico_Auditoria_${todayISO()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    const rowCount = lines.length - 1;
+    setCsvExportedInfo(`${rowCount} linhas exportadas (${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })})`);
+    window.setTimeout(() => setCsvExportedInfo(null), 5000);
+  };
+
   return (
     <div className="space-y-6">
       <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -121,11 +383,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             Matriz Completa de Medidas Financeiras &amp; Auditoria
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Consolidado analítico de todas as métricas de promissórias, inadimplência, contas, estoque, score e atendimentos da boutique.
+            Consolidado analítico de todas as métricas de promissórias, inadimplência, contas, estoque, score, margem por vendedora e atendimentos da boutique.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportAnalyticalCsv}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-200 bg-emerald-950/50 border border-emerald-500/40 hover:bg-emerald-900/50 rounded-lg whitespace-nowrap"
+          >
+            {csvExportedInfo ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+            {csvExportedInfo ? `CSV exportado · ${csvExportedInfo}` : 'Exportar Analítico (.csv)'}
+          </button>
+
           <button
             type="button"
             onClick={() =>
@@ -206,6 +481,98 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* NEW: Recharts BarChart comparing monthly net profit margin per seller */}
+      <section className="bg-[#111114] border border-amber-500/35 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-base font-semibold text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-amber-400" />
+              Margem de Lucro Líquido Mensal por Vendedora (%)
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Compara rentabilidade líquida (descontando custo, taxas e comissão) por consultora no período selecionado.
+            </p>
+          </div>
+          <select
+            aria-label="Mês da análise de margem por vendedora"
+            value={selectedMarginMonth}
+            onChange={(e) => setSelectedMarginMonth(e.target.value)}
+            className="px-3 py-2 text-xs rounded-lg bg-[#18181B] border border-zinc-700 text-white"
+          >
+            <option value="todos">Todos os meses</option>
+            {availableMonths.map((mk) => (
+              <option key={mk} value={mk}>
+                {mk.slice(5, 7)}/{mk.slice(0, 4)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="h-[280px] w-full">
+          {sellerNetMarginData.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={sellerNetMarginData}
+                margin={{ top: 10, right: 16, left: 0, bottom: 4 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                <XAxis
+                  dataKey="sellerName"
+                  tick={{ fontSize: 12, fill: '#d4d4d8' }}
+                  axisLine={{ stroke: '#27272a' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  tick={{ fontSize: 11, fill: '#a1a1aa' }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(v: number) => `${v}%`}
+                />
+                <ReferenceLine y={0} stroke="#52525b" />
+                <Tooltip
+                  cursor={{ fill: 'rgba(245, 158, 11, 0.08)' }}
+                  contentStyle={TOOLTIP_STYLE}
+                  formatter={(
+                    value: unknown,
+                    _name: unknown,
+                    item: { payload?: SellerMarginRow }
+                  ) => {
+                    const p = item?.payload;
+                    return [
+                      `${Number(value || 0).toFixed(1)}% · Lucro: ${formatCurrencyBRL(p?.netProfitBRL || 0)} · Rec: ${formatCurrencyBRL(p?.grossRevenueBRL || 0)} (${p?.salesCount || 0} venda(s))`,
+                      'Margem Líquida',
+                    ];
+                  }}
+                />
+                <Bar
+                  dataKey="netMarginPct"
+                  name="Margem Líquida (%)"
+                  radius={[6, 6, 0, 0]}
+                  maxBarSize={56}
+                >
+                  {sellerNetMarginData.map((entry, idx) => (
+                    <Cell
+                      key={entry.sellerName}
+                      fill={
+                        entry.netMarginPct < 0
+                          ? '#dc2626'
+                          : idx === 0
+                            ? '#f59e0b'
+                            : '#10b981'
+                      }
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-zinc-500">
+              Sem vendas registradas para o período selecionado.
+            </div>
+          )}
+        </div>
+      </section>
 
       <BusinessInsightsPanel
         businessName={businessName}

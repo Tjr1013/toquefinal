@@ -11,6 +11,7 @@ import {
   buildLocalSeedState,
   clearSampleModelState,
   countSampleModelRecords,
+  getSeedVerificationCounts,
   normalizeLocalBoutiqueState,
 } from './localBoutiqueStore';
 
@@ -188,5 +189,28 @@ test('clearSampleModelState deletes sample demonstration data while preserving r
   assert.equal(countSampleModelRecords(nextState), 0);
   assert.equal(nextState.clients.length, 1);
   assert.equal(nextState.clients[0].recordCode, 'REAL-777');
+});
+
+test('buildLocalSeedState is idempotent and populates non-zero counters across all core modules', () => {
+  const base = normalizeLocalBoutiqueState(null, 'owner-1', 'tarcisiodmt@gmail.com', 'Tarcisio');
+  const first = buildLocalSeedState(base, 'owner-1');
+  const counts1 = getSeedVerificationCounts(first);
+
+  assert.ok(counts1.clients > 0);
+  assert.ok(counts1.products > 0);
+  assert.ok(counts1.stockUnits > 0);
+  assert.ok(counts1.notes > 0);
+  assert.ok(counts1.installments > 0);
+  assert.ok(counts1.saleRecords > 0);
+  assert.ok(counts1.receipts > 0);
+  assert.ok(counts1.consignments > 0);
+  assert.ok(counts1.quotes > 0);
+  assert.ok(counts1.lookbooks > 0);
+  assert.ok(counts1.legalTerms > 0);
+
+  // Simulate repeated button clicks: counts must NOT grow / duplicate
+  const second = buildLocalSeedState(first, 'owner-1');
+  const counts2 = getSeedVerificationCounts(second);
+  assert.deepEqual(counts2, counts1);
 });
 

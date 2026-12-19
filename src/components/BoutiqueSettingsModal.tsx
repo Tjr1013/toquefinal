@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Settings2, X } from 'lucide-react';
 import { UserProfile } from '../types/finance';
 
@@ -28,6 +28,22 @@ export const BoutiqueSettingsModal: React.FC<BoutiqueSettingsModalProps> = ({
   const [defaultDesiredMarginPercent, setDefaultDesiredMarginPercent] = useState(String(profile?.defaultDesiredMarginPercent ?? 35.0));
   const [autoBackupReminderDays, setAutoBackupReminderDays] = useState(String(profile?.autoBackupReminderDays ?? 7));
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setBusinessName(profile?.businessName ?? 'Toque Final Boutique');
+    setStoreWhatsappNumber(profile?.storeWhatsappNumber ?? '');
+    setStoreMonthlyHours(String(profile?.storeMonthlyHours ?? 176));
+    setMonthlyRevenueGoal(String(profile?.monthlyRevenueGoal ?? 45000));
+    setDefaultInterestRate(String(profile?.defaultInterestRate ?? 2.0));
+    setAlertMinDays(String(profile?.alertMinDays ?? 30));
+    setAlertMaxDays(String(profile?.alertMaxDays ?? 45));
+    setDefaultCardFeePercent(String(profile?.defaultCardFeePercent ?? 3.5));
+    setDefaultTaxPercent(String(profile?.defaultTaxPercent ?? 6.0));
+    setDefaultCommissionPercent(String(profile?.defaultCommissionPercent ?? 5.0));
+    setDefaultDesiredMarginPercent(String(profile?.defaultDesiredMarginPercent ?? 35.0));
+    setAutoBackupReminderDays(String(profile?.autoBackupReminderDays ?? 7));
+  }, [open, profile]);
 
   if (!open) return null;
 

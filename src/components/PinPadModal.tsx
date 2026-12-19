@@ -1,13 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Delete, ShieldCheck, X } from 'lucide-react';
-import { validatePin } from '../lib/pinValidator';
+import {
+  PinValidationResult,
+  resolveConfiguredMasterPinHash,
+  validatePin,
+} from '../lib/pinValidator';
 
 interface PinPadModalProps {
   isOpen: boolean;
   title?: string;
   pinLength?: number;
   expectedHash?: string;
-  onSuccess: () => void;
+  onVerifyPin?: (pin: string) => Promise<PinValidationResult>;
+  onSuccess: (verifiedPin: string) => void;
   onClose?: () => void;
 }
 
@@ -16,6 +21,7 @@ export const PinPadModal: React.FC<PinPadModalProps> = ({
   title = 'PIN da Conta Mestre',
   pinLength = 6,
   expectedHash,
+  onVerifyPin,
   onSuccess,
   onClose,
 }) => {
@@ -27,42 +33,81 @@ export const PinPadModal: React.FC<PinPadModalProps> = ({
     if (isOpen) {
       setPin('');
       setError('');
+      setChecking(false);
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
-  const handleDigit = async (digit: string) => {
-    if (checking || pin.length >= pinLength) return;
-    setError('');
-    const nextPin = pin + digit;
-    setPin(nextPin);
-
-    if (nextPin.length === pinLength) {
+  const submitPin = useCallback(
+    async (candidatePin: string) => {
       setChecking(true);
       try {
-        const result = await validatePin(nextPin, expectedHash);
+        const result = onVerifyPin
+          ? await onVerifyPin(candidatePin)
+          : await validatePin(candidatePin, resolveConfiguredMasterPinHash(expectedHash));
+
         if (result.ok) {
-          onSuccess();
           setPin('');
+          setError('');
+          onSuccess(candidatePin);
         } else {
           setError(result.reason ?? 'PIN incorreto. Tente novamente.');
-          setTimeout(() => setPin(''), 350);
+          setTimeout(() => setPin(''), 300);
         }
-      } catch {
-        setError('Erro ao validar PIN neste navegador (use HTTPS).');
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao validar PIN neste navegador (use HTTPS).'
+        );
         setPin('');
       } finally {
         setChecking(false);
       }
-    }
-  };
+    },
+    [expectedHash, onSuccess, onVerifyPin]
+  );
 
-  const handleBackspace = () => {
-    if (checking || pin.length === 0) return;
+  const handleDigit = useCallback(
+    (digit: string) => {
+      if (checking) return;
+      setError('');
+      setPin((prev) => {
+        if (prev.length >= pinLength) return prev;
+        const nextPin = prev + digit;
+        if (nextPin.length === pinLength) {
+          void submitPin(nextPin);
+        }
+        return nextPin;
+      });
+    },
+    [checking, pinLength, submitPin]
+  );
+
+  const handleBackspace = useCallback(() => {
+    if (checking) return;
     setError('');
     setPin((prev) => prev.slice(0, -1));
-  };
+  }, [checking]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key >= '0' && event.key <= '9') {
+        event.preventDefault();
+        handleDigit(event.key);
+      } else if (event.key === 'Backspace') {
+        event.preventDefault();
+        handleBackspace();
+      } else if (event.key === 'Escape' && onClose) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleBackspace, handleDigit, isOpen, onClose]);
+
+  if (!isOpen) return null;
 
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -116,7 +161,7 @@ export const PinPadModal: React.FC<PinPadModalProps> = ({
         </div>
 
         <p className="mb-5 min-h-[20px] text-xs" style={{ color: '#d97a7c' }}>
-          {error}
+          {checking ? 'Verificando PIN...' : error}
         </p>
 
         <div className="grid grid-cols-3 gap-3">

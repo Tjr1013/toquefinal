@@ -18,6 +18,8 @@ import {
   FinancialTransaction,
   InstallmentComputed,
   PromissoryNote,
+  StoreStructuralSettings,
+  UserRoleMode,
 } from '../types/finance';
 import {
   computeMultiYearComparisonTable,
@@ -27,6 +29,8 @@ import {
 } from '../lib/financeEngine';
 import { validateBrazilianTaxId } from '../lib/brazilianTaxId';
 import { getActiveApiAuthToken } from '../lib/workspaceAuthClient';
+import { isTabAllowedForRole } from '../lib/rbac';
+import { computeStructuralFinanceSummary, DEFAULT_STRUCTURAL_SETTINGS } from '../lib/structuralFinance';
 
 interface AiBoutiqueCopilotDrawerProps {
   open: boolean;
@@ -42,6 +46,8 @@ interface AiBoutiqueCopilotDrawerProps {
   appointments: BoutiqueAppointment[];
   consignments: BoutiqueConsignment[];
   alerts30to45: InstallmentComputed[];
+  activeRole?: UserRoleMode;
+  structuralSettings?: StoreStructuralSettings;
   onNavigateTab: (tab: ActiveTab) => void;
 }
 
@@ -53,6 +59,7 @@ interface CopilotResponse {
   opportunities: string[];
   suggestedTab: string;
   model?: string;
+  isLocalFallback?: boolean;
 }
 
 interface AuditInsightsResponse {
@@ -63,6 +70,7 @@ interface AuditInsightsResponse {
   delinquencyAndCreditActions: string[];
   yoyGrowthRecommendations: string[];
   model?: string;
+  isLocalFallback?: boolean;
 }
 
 interface SanityFinding {
@@ -77,13 +85,13 @@ interface SanityFinding {
 
 const TAB_SET = new Set<string>([
   'overview',
+  'sales_receipts',
   'annual',
   'sellers',
   'attendance',
   'catalog',
   'stock',
   'clients',
-  'appointments',
   'lookbook',
   'quotes',
   'legal',
@@ -92,6 +100,7 @@ const TAB_SET = new Set<string>([
   'alerts',
   'accounts',
   'pricing',
+  'structural_settings',
   'whatsapp',
   'import',
   'reports',
@@ -125,6 +134,8 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
   appointments,
   consignments,
   alerts30to45,
+  activeRole,
+  structuralSettings,
   onNavigateTab,
 }) => {
   const [question, setQuestion] = useState(QUICK_PROMPTS[0]);
@@ -289,6 +300,129 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
     },
   });
 
+  const canOpenTab = (tab: string): boolean => {
+    if (!TAB_SET.has(tab)) return false;
+    if (!activeRole) return true;
+    return isTabAllowedForRole(tab as ActiveTab, activeRole);
+  };
+
+  const buildLocalCopilotFallback = (promptText: string, reasonNote: string): CopilotResponse => {
+    const struct = computeStructuralFinanceSummary(
+      structuralSettings ?? DEFAULT_STRUCTURAL_SETTINGS,
+      176,
+      1
+    );
+    const lowerQ = promptText.toLowerCase();
+    let suggestedTab: ActiveTab = 'overview';
+    if (lowerQ.includes('preço') || lowerQ.includes('margem') || lowerQ.includes('markup')) {
+      suggestedTab = canOpenTab('pricing') ? 'pricing' : 'stock';
+    } else if (lowerQ.includes('estoque') || lowerQ.includes('peça') || lowerQ.includes('reposição')) {
+      suggestedTab = 'stock';
+    } else if (lowerQ.includes('cobr') || lowerQ.includes('inadimpl') || lowerQ.includes('atras') || lowerQ.includes('30')) {
+      suggestedTab = 'alerts';
+    } else if (lowerQ.includes('custo') || lowerQ.includes('aluguel') || lowerQ.includes('imposto') || lowerQ.includes('meta')) {
+      suggestedTab = canOpenTab('structural_settings') ? 'structural_settings' : canOpenTab('accounts') ? 'accounts' : 'overview';
+    } else if (diagnostics.overdueInstallmentsCount > 0) {
+      suggestedTab = 'alerts';
+    } else if (diagnostics.belowCostSkus > 0 || diagnostics.stockoutSkus > 0) {
+      suggestedTab = 'stock';
+    }
+
+    const actionPlan: string[] = [];
+    if (diagnostics.overdueAmount > 0) {
+      actionPlan.push(
+        `Acionar cobrança imediata de ${diagnostics.overdueInstallmentsCount} parcela(s) vencida(s) (${formatCurrencyBRL(diagnostics.overdueAmount)}), priorizando as ${alerts30to45.length} na janela crítica de 30–45 dias.`
+      );
+    }
+    if (diagnostics.belowCostSkus > 0 || diagnostics.missingCostSkus > 0) {
+      actionPlan.push(
+        `Revisar ${diagnostics.belowCostSkus} SKU(s) vendidos abaixo/igual ao custo e preencher custo de ${diagnostics.missingCostSkus} peça(s) para proteger a margem real.`
+      );
+    }
+    if (diagnostics.stockoutSkus > 0 || diagnostics.lowStockSkus > 0) {
+      actionPlan.push(
+        `Repor ${diagnostics.stockoutSkus} SKU(s) zerados e acompanhar ${diagnostics.lowStockSkus} item(ns) abaixo do mínimo na aba de Controle de Estoque.`
+      );
+    }
+    if (diagnostics.overdueConsignments > 0) {
+      actionPlan.push(
+        `Confirmar retorno ou fechamento de ${diagnostics.overdueConsignments} consignado(s)/malinha(s) com prazo vencido.`
+      );
+    }
+    if (actionPlan.length === 0) {
+      actionPlan.push(
+        `Operação equilibrada: foque em elevar o faturamento em direção à meta ideal estrutural de ${formatCurrencyBRL(struct.suggestedIdealGoalBRL)}/mês.`
+      );
+    }
+
+    const risksAndAlerts: string[] = [];
+    if (metrics.defaultRatePct > 8) {
+      risksAndAlerts.push(`Inadimplência em ${formatPercent(metrics.defaultRatePct)} — acima do nível saudável de varejo moda.`);
+    }
+    if (!struct.isHealthyStructure) {
+      risksAndAlerts.push(
+        `Estrutura de deduções variáveis (${formatPercent(struct.totalVariableDeductionsPercent)}) + CMV deixa margem de contribuição apertada (${formatPercent(struct.contributionMarginPercent)}).`
+      );
+    }
+    if (diagnostics.invalidTaxIds > 0 || diagnostics.dupDocs > 0) {
+      risksAndAlerts.push(
+        `${diagnostics.invalidTaxIds} CPF/CNPJ inválido(s) e ${diagnostics.dupDocs} documento(s) duplicado(s) na base.`
+      );
+    }
+
+    const opportunities: string[] = [
+      `Ponto de equilíbrio estrutural estimado: ${formatCurrencyBRL(struct.breakEvenRevenueBRL)}/mês (custos fixos ${formatCurrencyBRL(struct.totalFixedMonthlyBRL)}/mês · ${formatCurrencyBRL(struct.fixedCostPerBusinessDayBRL)}/dia útil).`,
+      `Markup mínimo sugerido pela estrutura atual: ${struct.effectiveMarkupNeeded > 0 ? struct.effectiveMarkupNeeded.toFixed(2) + 'x' : 'revisar taxas/CMV'}.`,
+      `Taxa de recuperação do crediário atual: ${formatPercent(metrics.recoveryRatePct)}.`,
+    ];
+
+    return {
+      headline: 'Análise Executiva Local (Determinística)',
+      answer: `${reasonNote}\n\nCom base nos dados reais carregados para ${businessName}: receita recebida de ${formatCurrencyBRL(metrics.totalRevenuePaid)}, resultado líquido de ${formatCurrencyBRL(metrics.netResultPaid)} (${formatPercent(metrics.netMarginPct)}), ${clients.length} cliente(s) e ${products.length} SKU(s) ativos.`,
+      actionPlan,
+      risksAndAlerts,
+      opportunities,
+      suggestedTab: canOpenTab(suggestedTab) ? suggestedTab : 'overview',
+      model: 'Motor Analítico Local',
+      isLocalFallback: true,
+    };
+  };
+
+  const buildLocalAuditFallback = (reasonNote: string): AuditInsightsResponse => {
+    const struct = computeStructuralFinanceSummary(
+      structuralSettings ?? DEFAULT_STRUCTURAL_SETTINGS,
+      176,
+      1
+    );
+    const totalIssues = diagnostics.findings.reduce((sum, f) => sum + f.count, 0);
+    return {
+      executiveDiagnosis: `${reasonNote} Diagnóstico local de ${businessName}: ${totalIssues} pendência(s) operacional(is) detectada(s). Receita recebida: ${formatCurrencyBRL(metrics.totalRevenuePaid)} | Atraso em aberto: ${formatCurrencyBRL(diagnostics.overdueAmount)} | Ponto de equilíbrio estrutural: ${formatCurrencyBRL(struct.breakEvenRevenueBRL)}/mês.`,
+      registryQualityVerdict:
+        diagnostics.invalidTaxIds + diagnostics.dupDocs + diagnostics.incompleteClients > 0
+          ? `Base de clientes com ${diagnostics.incompleteClients} cadastro(s) incompleto(s), ${diagnostics.invalidTaxIds} documento(s) inválido(s) e ${diagnostics.dupDocs + diagnostics.dupPhones} duplicidade(s).`
+          : 'Qualidade cadastral de clientes regular (sem inconsistências críticas detectadas).',
+      priorityFixes: diagnostics.findings
+        .filter((f) => f.count > 0)
+        .map((f) => `${f.label}: ${f.count} pendência(s) — ${f.detail}.`),
+      pricingAndStockActions: [
+        `${diagnostics.belowCostSkus} SKU(s) com preço abaixo ou igual ao custo; ${diagnostics.missingCostSkus} sem custo cadastrado.`,
+        `${diagnostics.stockoutSkus} SKU(s) zerados e ${diagnostics.lowStockSkus} abaixo do estoque mínimo.`,
+        `Meta ideal sugerida pelos custos estruturais: ${formatCurrencyBRL(struct.suggestedIdealGoalBRL)}/mês (contribuição ${formatPercent(struct.contributionMarginPercent)}).`,
+      ],
+      delinquencyAndCreditActions: [
+        `${diagnostics.overdueInstallmentsCount} parcela(s) vencida(s) totalizando ${formatCurrencyBRL(diagnostics.overdueAmount)} (${alerts30to45.length} na janela crítica 30–45d).`,
+        `${diagnostics.overdueConsignments} consignado(s) com prazo vencido para cobrança ou recolhimento.`,
+        `Inadimplência atual: ${formatPercent(metrics.defaultRatePct)} | Recuperação: ${formatPercent(metrics.recoveryRatePct)}.`,
+      ],
+      yoyGrowthRecommendations: [
+        `Reduzir custos variáveis totais (${formatPercent(struct.totalVariableDeductionsPercent)}) negociando taxas de cartão e prazos.`,
+        `Usar o simulador na aba Custos Estruturais & Metas para calibrar metas por vendedora.`,
+      ],
+      model: 'Motor Analítico Local',
+      isLocalFallback: true,
+    };
+  };
+
   const handleAskCopilot = async (event: React.FormEvent) => {
     event.preventDefault();
     const cleanPrompt = question.trim();
@@ -301,7 +435,13 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
     try {
       const token = await getActiveApiAuthToken();
       if (!token) {
-        throw new Error('Sessão expirada. Entre novamente para usar o copiloto.');
+        setCopilotAnswer(
+          buildLocalCopilotFallback(
+            cleanPrompt,
+            'Modo offline/local ativo (sem token de nuvem para IA externa). Exibindo diagnóstico determinístico com os dados reais da loja.'
+          )
+        );
+        return;
       }
       const ctx = buildPayloadContext();
       const res = await fetch('/api/ai/boutique-copilot', {
@@ -331,8 +471,17 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
             .map((f) => ({ category: f.label, affectedCount: f.count, detail: f.detail })),
         }),
       });
-      const data = (await res.json()) as Partial<CopilotResponse> & { error?: string };
+      const data = (await res.json()) as Partial<CopilotResponse> & { error?: string; code?: string };
       if (!res.ok) {
+        if (res.status === 503 || res.status === 401 || res.status === 404) {
+          setCopilotAnswer(
+            buildLocalCopilotFallback(
+              cleanPrompt,
+              'IA remota indisponível neste ambiente — exibindo diagnóstico determinístico local calculado sobre os dados reais da boutique.'
+            )
+          );
+          return;
+        }
         throw new Error(data.error || `Falha na consulta ao copiloto (HTTP ${res.status}).`);
       }
       setCopilotAnswer({
@@ -341,11 +490,17 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
         actionPlan: Array.isArray(data.actionPlan) ? data.actionPlan : [],
         risksAndAlerts: Array.isArray(data.risksAndAlerts) ? data.risksAndAlerts : [],
         opportunities: Array.isArray(data.opportunities) ? data.opportunities : [],
-        suggestedTab: data.suggestedTab || '',
+        suggestedTab: data.suggestedTab && canOpenTab(data.suggestedTab) ? data.suggestedTab : '',
         model: data.model,
+        isLocalFallback: false,
       });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível consultar o copiloto.');
+    } catch {
+      setCopilotAnswer(
+        buildLocalCopilotFallback(
+          cleanPrompt,
+          'Sem conexão com o serviço externo de IA — exibindo análise determinística local baseada nos indicadores reais carregados.'
+        )
+      );
     } finally {
       setLoadingMode(null);
     }
@@ -357,7 +512,12 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
     try {
       const token = await getActiveApiAuthToken();
       if (!token) {
-        throw new Error('Sessão expirada. Entre novamente para rodar a auditoria IA.');
+        setAuditAnswer(
+          buildLocalAuditFallback(
+            'Modo offline/local ativo (sem sessão de nuvem para IA externa).'
+          )
+        );
+        return;
       }
       const ctx = buildPayloadContext();
       const res = await fetch('/api/ai/audit-insights', {
@@ -383,6 +543,14 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
       });
       const data = (await res.json()) as Partial<AuditInsightsResponse> & { error?: string };
       if (!res.ok) {
+        if (res.status === 503 || res.status === 401 || res.status === 404) {
+          setAuditAnswer(
+            buildLocalAuditFallback(
+              'IA remota indisponível neste ambiente — parecer determinístico local:'
+            )
+          );
+          return;
+        }
         throw new Error(data.error || `Falha na auditoria IA (HTTP ${res.status}).`);
       }
       setAuditAnswer({
@@ -397,15 +565,21 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
           ? data.yoyGrowthRecommendations
           : [],
         model: data.model,
+        isLocalFallback: false,
       });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao executar auditoria inteligente.');
+    } catch {
+      setAuditAnswer(
+        buildLocalAuditFallback(
+          'Sem conexão com o serviço externo de IA — parecer determinístico local:'
+        )
+      );
     } finally {
       setLoadingMode(null);
     }
   };
 
   const navigateAndClose = (tab: ActiveTab) => {
+    if (!canOpenTab(tab)) return;
     onNavigateTab(tab);
     onClose();
   };
@@ -494,14 +668,16 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
                     </div>
                     <p className="text-[11px] text-zinc-400 mt-0.5">{finding.detail}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => navigateAndClose(finding.targetTab)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#111114] border border-zinc-700 hover:border-amber-400 text-zinc-200 rounded-lg whitespace-nowrap shrink-0"
-                  >
-                    {finding.targetLabel}
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
+                  {canOpenTab(finding.targetTab) && (
+                    <button
+                      type="button"
+                      onClick={() => navigateAndClose(finding.targetTab)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#111114] border border-zinc-700 hover:border-amber-400 text-zinc-200 rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      {finding.targetLabel}
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -564,14 +740,21 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
           {copilotAnswer && (
             <div className="rounded-xl border border-amber-500/30 bg-[#18181B] p-4 space-y-3">
               <div className="flex items-start justify-between gap-2">
-                <h3 className="font-display text-sm font-bold text-white">
-                  {copilotAnswer.headline}
-                </h3>
-                {copilotAnswer.suggestedTab && TAB_SET.has(copilotAnswer.suggestedTab) && (
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-bold text-white">
+                    {copilotAnswer.headline}
+                  </h3>
+                  {copilotAnswer.isLocalFallback && (
+                    <span className="inline-block mt-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-300">
+                      Diagnóstico Local · Dados Reais
+                    </span>
+                  )}
+                </div>
+                {copilotAnswer.suggestedTab && canOpenTab(copilotAnswer.suggestedTab) && (
                   <button
                     type="button"
                     onClick={() => navigateAndClose(copilotAnswer.suggestedTab as ActiveTab)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-amber-500 text-black rounded-lg whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-amber-500 text-black rounded-lg whitespace-nowrap shrink-0"
                   >
                     Ir para aba sugerida
                     <ArrowRight className="w-3 h-3" />
@@ -622,9 +805,16 @@ export const AiBoutiqueCopilotDrawer: React.FC<AiBoutiqueCopilotDrawerProps> = (
 
           {auditAnswer && (
             <div className="rounded-xl border border-zinc-700 bg-[#18181B] p-4 space-y-3">
-              <h3 className="font-display text-sm font-bold text-amber-300">
-                Parecer de Auditoria Completa
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-amber-300">
+                  Parecer de Auditoria Completa
+                </h3>
+                {auditAnswer.isLocalFallback && (
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-300">
+                    Local
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-zinc-200 leading-relaxed">{auditAnswer.executiveDiagnosis}</p>
               <p className="text-xs text-zinc-400">{auditAnswer.registryQualityVerdict}</p>
               {auditAnswer.priorityFixes.length > 0 && (

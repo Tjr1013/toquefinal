@@ -13,6 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { getVipTierConfig, normalizeVipTier } from './vipLoyalty';
 import {
   AccountType,
   AppointmentStatus,
@@ -282,12 +283,19 @@ export async function createClient(
     measurementHistory?: ClientMeasurementEntry[];
     creditLimit: number;
     status: ClientStatus;
+    vipTier?: 'padrao' | 'prata' | 'ouro' | 'diamante';
+    vipDiscountPercent?: number;
     notes: string;
   }
 ): Promise<string> {
   const ref = doc(collection(db, 'clients'));
   const code = cleanStr(input.recordCode, VALIDATION_LIMITS.SKU_MAX) || `TF-${ref.id.slice(0, 5).toUpperCase()}`;
   const history = sanitizeMeasurementHistory(input.measurementHistory);
+  const cleanVipTier = normalizeVipTier(input.vipTier);
+  const cleanVipDiscount =
+    typeof input.vipDiscountPercent === 'number' && Number.isFinite(input.vipDiscountPercent)
+      ? Math.max(0, Math.min(50, Number(input.vipDiscountPercent)))
+      : getVipTierConfig(cleanVipTier).discountPercent;
   try {
     await setDoc(ref, {
       ownerId: uid,
@@ -305,6 +313,8 @@ export async function createClient(
       measurementHistory: history,
       creditLimit: Number(Math.max(0, Number(input.creditLimit) || 0).toFixed(2)),
       status: input.status,
+      vipTier: cleanVipTier,
+      vipDiscountPercent: cleanVipDiscount,
       notes: cleanStr(input.notes, VALIDATION_LIMITS.NOTES_MAX),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -341,6 +351,16 @@ export async function updateClient(
     }
     if (input.measurementHistory !== undefined) {
       payload.measurementHistory = sanitizeMeasurementHistory(input.measurementHistory);
+    }
+    if (input.vipTier !== undefined) {
+      const cleanVipTier = normalizeVipTier(input.vipTier);
+      payload.vipTier = cleanVipTier;
+      payload.vipDiscountPercent =
+        typeof input.vipDiscountPercent === 'number' && Number.isFinite(input.vipDiscountPercent)
+          ? Math.max(0, Math.min(50, Number(input.vipDiscountPercent)))
+          : getVipTierConfig(cleanVipTier).discountPercent;
+    } else if (input.vipDiscountPercent !== undefined) {
+      payload.vipDiscountPercent = Math.max(0, Math.min(50, Number(input.vipDiscountPercent) || 0));
     }
     await updateDoc(doc(db, 'clients', clientId), payload);
   } catch (error) {
@@ -1075,8 +1095,11 @@ export async function importProductsBatch(
         sku: cleanStr(p.sku, VALIDATION_LIMITS.SKU_MAX),
         barcode: cleanStr(p.barcode, VALIDATION_LIMITS.BARCODE_MAX),
         name: cleanStr(p.name, VALIDATION_LIMITS.NAME_MAX),
+        brand: cleanStr(p.brand || p.supplier || 'Toque Final', 80),
+        collection: cleanStr(p.collection || 'Essencial', 80),
+        season: cleanStr(p.season || 'Atemporal', 60),
         category: cleanStr(p.category, VALIDATION_LIMITS.SHORT_TEXT_MAX),
-        size: cleanStr(p.size, VALIDATION_LIMITS.SIZE_MAX),
+        size: cleanStr(p.size, 20),
         color: cleanStr(p.color, VALIDATION_LIMITS.COLOR_MAX),
         supplier: cleanStr(p.supplier, VALIDATION_LIMITS.SHORT_TEXT_MAX),
         costPrice: Number(Math.max(0, p.costPrice).toFixed(2)),
@@ -1619,72 +1642,155 @@ export async function recordBoutiqueSale(
   }
 }
 
-export async function seedSamplePortfolio(uid: string): Promise<void> {
+export interface CloudSeedResult {
+  accounts: number;
+  clients: number;
+  products: number;
+  notes: number;
+  transactions: number;
+  legalTerms: number;
+  quotes: number;
+  consignments: number;
+  createdCount: number;
+}
+
+export async function seedSamplePortfolio(uid: string): Promise<CloudSeedResult> {
   const today = todayISO();
-  const accId = await createAccount(uid, {
-    name: 'Conta Corrente Toque Final',
-    type: 'corrente',
-    institution: 'Banco Itaú Empresas',
-    initialBalance: 18400,
-  });
+  let createdCount = 0;
 
-  await createAccount(uid, {
-    name: 'Caixa Loja Boutique',
-    type: 'caixa',
-    institution: 'PDV Loja Física',
-    initialBalance: 3250,
-  });
+  // Idempotency guard: inspect existing bounded owner records before creating sample items
+  const [
+    existingAccSnap,
+    existingCliSnap,
+    existingProdSnap,
+    existingQuotesSnap,
+    existingConSnap,
+    existingTermsSnap,
+    existingSellersSnap,
+    existingNotesSnap,
+    existingTxSnap,
+  ] = await Promise.all([
+    getDocs(query(collection(db, 'accounts'), where('ownerId', '==', uid), limit(100))),
+    getDocs(query(collection(db, 'clients'), where('ownerId', '==', uid), limit(200))),
+    getDocs(query(collection(db, 'products'), where('ownerId', '==', uid), limit(200))),
+    getDocs(query(collection(db, 'quotes'), where('ownerId', '==', uid), limit(100))),
+    getDocs(query(collection(db, 'consignments'), where('ownerId', '==', uid), limit(100))),
+    getDocs(query(collection(db, 'legalTerms'), where('ownerId', '==', uid), limit(100))),
+    getDocs(query(collection(db, 'sellers'), where('ownerId', '==', uid), limit(50))),
+    getDocs(query(collection(db, 'promissoryNotes'), where('ownerId', '==', uid), limit(200))),
+    getDocs(query(collection(db, 'transactions'), where('ownerId', '==', uid), limit(300))),
+  ]);
 
-  // Clients (Adapts OdontoCusto patients -> Boutique clients + Ficha de Cadastro)
-  const client1Id = await createClient(uid, {
-    recordCode: 'TF-001',
-    name: 'Fernanda Albuquerque Costa',
-    cpfCnpj: '312.445.890-12',
-    whatsapp: '(11) 98451-2209',
-    email: 'fernanda.costa@email.com',
-    birthDate: '1991-05-14',
-    address: 'Alameda Lorena, 880 - Jardins',
-    preferredSize: 'M / 38',
-    preferredStyle: 'Alfaiataria Clássica & Tons Neutros',
-    measurements: 'Busto 90cm · Cintura 70cm · Quadril 98cm',
-    creditLimit: 3500,
-    status: 'inadimplente',
-    notes: 'Prefere vestidos midi em linho e blazers estruturados.',
-  });
+  const existingAccByName = new Map<string, string>();
+  existingAccSnap.docs.forEach((d) => existingAccByName.set(String(d.data().name || ''), d.id));
+  let accId = existingAccByName.get('Conta Corrente Toque Final') || '';
+  if (!accId) {
+    accId = await createAccount(uid, {
+      name: 'Conta Corrente Toque Final',
+      type: 'corrente',
+      institution: 'Banco Itaú Empresas',
+      initialBalance: 18400,
+    });
+    createdCount += 1;
+    existingAccByName.set('Conta Corrente Toque Final', accId);
+  }
+  if (!existingAccByName.has('Caixa Loja Boutique')) {
+    await createAccount(uid, {
+      name: 'Caixa Loja Boutique',
+      type: 'caixa',
+      institution: 'PDV Loja Física',
+      initialBalance: 3250,
+    });
+    createdCount += 1;
+    existingAccByName.set('Caixa Loja Boutique', 'created');
+  }
 
-  const client2Id = await createClient(uid, {
-    recordCode: 'TF-002',
-    name: 'Camila Mendes Pereira',
-    cpfCnpj: '490.112.334-55',
-    whatsapp: '(11) 97110-8834',
-    email: 'camila.mendes@email.com',
-    birthDate: '1988-11-22',
-    address: 'Rua Augusta, 2140 - Cerqueira César',
-    preferredSize: 'P / 36',
-    preferredStyle: 'Festa, Seda & Moda Executiva',
-    measurements: 'Busto 86cm · Cintura 66cm · Quadril 94cm',
-    creditLimit: 2500,
-    status: 'inadimplente',
-    notes: 'Possui parcela de crediário em atraso (42 dias).',
-  });
+  const existingCliByCode = new Map<string, string>();
+  existingCliSnap.docs.forEach((d) => existingCliByCode.set(String(d.data().recordCode || ''), d.id));
 
-  const client3Id = await createClient(uid, {
-    recordCode: 'TF-003',
-    name: 'Juliana Vasconcelos Lima',
-    cpfCnpj: '221.908.111-04',
-    whatsapp: '(11) 99801-3342',
-    email: 'juliana.lima@email.com',
-    birthDate: '1994-03-08',
-    address: 'Rua Haddock Lobo, 1120',
-    preferredSize: 'G / 42',
-    preferredStyle: 'Resort Chic & Jeans Premium',
-    measurements: 'Busto 98cm · Cintura 78cm · Quadril 106cm',
-    creditLimit: 5000,
-    status: 'vip',
-    notes: 'Cliente VIP assídua de lançamentos de coleção.',
-  });
+  let client1Id = existingCliByCode.get('TF-001') || '';
+  if (!client1Id) {
+    client1Id = await createClient(uid, {
+      recordCode: 'TF-001',
+      name: 'Fernanda Albuquerque Costa',
+      cpfCnpj: '312.445.890-12',
+      whatsapp: '(11) 98451-2209',
+      email: 'fernanda.costa@email.com',
+      birthDate: '1991-05-14',
+      address: 'Alameda Lorena, 880 - Jardins',
+      preferredSize: 'M / 38',
+      preferredStyle: 'Alfaiataria Clássica & Tons Neutros',
+      measurements: 'Busto 90cm · Cintura 70cm · Quadril 98cm',
+      creditLimit: 3500,
+      status: 'inadimplente',
+      vipTier: 'prata',
+      vipDiscountPercent: 5,
+      notes: 'Prefere vestidos midi em linho e blazers estruturados.',
+    });
+    createdCount += 1;
+    existingCliByCode.set('TF-001', client1Id);
+  }
 
-  // Client Registration Records (Ficha de Cadastro & Provas)
+  let client2Id = existingCliByCode.get('TF-002') || '';
+  if (!client2Id) {
+    client2Id = await createClient(uid, {
+      recordCode: 'TF-002',
+      name: 'Camila Mendes Pereira',
+      cpfCnpj: '490.112.334-55',
+      whatsapp: '(11) 97110-8834',
+      email: 'camila.mendes@email.com',
+      birthDate: '1988-11-22',
+      address: 'Rua Augusta, 2140 - Cerqueira César',
+      preferredSize: 'P / 36',
+      preferredStyle: 'Festa, Seda & Moda Executiva',
+      measurements: 'Busto 86cm · Cintura 66cm · Quadril 94cm',
+      creditLimit: 2500,
+      status: 'inadimplente',
+      vipTier: 'padrao',
+      vipDiscountPercent: 0,
+      notes: 'Possui parcela de crediário em atraso (42 dias).',
+    });
+    createdCount += 1;
+    existingCliByCode.set('TF-002', client2Id);
+  }
+
+  let client3Id = existingCliByCode.get('TF-003') || '';
+  if (!client3Id) {
+    client3Id = await createClient(uid, {
+      recordCode: 'TF-003',
+      name: 'Juliana Vasconcelos Lima',
+      cpfCnpj: '221.908.111-04',
+      whatsapp: '(11) 99801-3342',
+      email: 'juliana.lima@email.com',
+      birthDate: '1994-03-08',
+      address: 'Rua Haddock Lobo, 1120',
+      preferredSize: 'G / 42',
+      preferredStyle: 'Resort Chic & Jeans Premium',
+      measurements: 'Busto 98cm · Cintura 78cm · Quadril 106cm',
+      creditLimit: 5000,
+      status: 'vip',
+      vipTier: 'ouro',
+      vipDiscountPercent: 10,
+      notes: 'Cliente VIP assídua de lançamentos de coleção.',
+    });
+    createdCount += 1;
+    existingCliByCode.set('TF-003', client3Id);
+  }
+
+  // Only create dependent sample records when they don't already exist
+  const hasExistingSampleNote = existingNotesSnap.docs.some((d) =>
+    ['Fernanda Albuquerque Costa', 'Camila Mendes Pereira', 'Juliana Vasconcelos Lima'].includes(
+      String(d.data().clientName || '')
+    )
+  );
+  const existingSkus = new Set(existingProdSnap.docs.map((d) => String(d.data().sku || '')));
+  const existingQuoteCodes = new Set(existingQuotesSnap.docs.map((d) => String(d.data().quoteCode || '')));
+  const existingConCodes = new Set(existingConSnap.docs.map((d) => String(d.data().consignmentCode || '')));
+  const existingTermRefs = new Set(existingTermsSnap.docs.map((d) => String(d.data().relatedRef || '')));
+  const existingSellerNames = new Set(existingSellersSnap.docs.map((d) => String(d.data().name || '')));
+  const existingTxDescs = new Set(existingTxSnap.docs.map((d) => String(d.data().description || '')));
+
+  if (existingCliSnap.empty) {
   await createClientRecord(uid, {
     clientId: client1Id,
     clientName: 'Fernanda Albuquerque Costa',
@@ -1757,6 +1863,7 @@ export async function seedSamplePortfolio(uid: string): Promise<void> {
     whatsappNotifiedAt: '',
     notes: 'Não compareceu na data agendada.',
   });
+  }
 
   // Boutique Clothing Catalog Items with Colcci, Reserva & Toque Final Collections + EAN-13 Barcodes
   const sampleProducts = [
@@ -1858,11 +1965,18 @@ export async function seedSamplePortfolio(uid: string): Promise<void> {
     },
   ];
 
+  let addedProducts = 0;
   for (const prod of sampleProducts) {
-    await createProduct(uid, prod);
+    if (!existingSkus.has(prod.sku)) {
+      await createProduct(uid, prod);
+      createdCount += 1;
+      addedProducts += 1;
+    }
   }
 
   // Sample Quotes & Conditional Bags (Orçamentos & Malinha VIP)
+  let addedQuotes = 0;
+  if (!existingQuoteCodes.has('ORC-101')) {
   await createQuote(uid, {
     quoteCode: 'ORC-101',
     clientId: client3Id,
@@ -1884,127 +1998,182 @@ export async function seedSamplePortfolio(uid: string): Promise<void> {
     notes: 'Seleção VIP para prova em residência.',
     createdDate: today,
   });
+    createdCount += 1;
+    addedQuotes += 1;
+  }
 
-  await createQuote(uid, {
-    quoteCode: 'ORC-102',
-    clientId: client1Id,
-    clientName: 'Fernanda Albuquerque Costa',
-    clientWhatsapp: '(11) 98451-2209',
-    sellerName: 'Amanda Ribeiro',
-    roomLabel: 'Balcão Principal',
-    collectionName: 'Reserva Urbano',
-    isCondicional: false,
-    itemsSummary: '2x Camiseta Reserva Pima (G), 1x Calça Chino Sarja (42)',
-    itemsCount: 3,
-    subtotalAmount: 1007,
-    discountAmount: 50,
-    totalAmount: 957,
-    paymentPlan: 'cartao',
-    installmentsCount: 4,
-    validUntil: addDaysISO(today, 5),
-    status: 'aprovado',
-    notes: 'Presente executivo — aguarda retirada na loja.',
-    createdDate: addDaysISO(today, -1),
-  });
+  if (!existingQuoteCodes.has('ORC-102')) {
+    await createQuote(uid, {
+      quoteCode: 'ORC-102',
+      clientId: client1Id,
+      clientName: 'Fernanda Albuquerque Costa',
+      clientWhatsapp: '(11) 98451-2209',
+      sellerName: 'Amanda Ribeiro',
+      roomLabel: 'Balcão Principal',
+      collectionName: 'Reserva Urbano',
+      isCondicional: false,
+      itemsSummary: '2x Camiseta Reserva Pima (G), 1x Calça Chino Sarja (42)',
+      itemsCount: 3,
+      subtotalAmount: 1007,
+      discountAmount: 50,
+      totalAmount: 957,
+      paymentPlan: 'cartao',
+      installmentsCount: 4,
+      validUntil: addDaysISO(today, 5),
+      status: 'aprovado',
+      notes: 'Presente executivo — aguarda retirada na loja.',
+      createdDate: addDaysISO(today, -1),
+    });
+    createdCount += 1;
+    addedQuotes += 1;
+  }
 
-  await createConsignment(uid, {
-    consignmentCode: 'CON-2026-001',
-    clientId: client3Id,
-    clientName: 'Juliana Vasconcelos Lima',
-    clientWhatsapp: '(11) 99801-3342',
-    clientEmail: 'juliana.lima@email.com',
-    sellerName: 'Beatriz Nogueira',
-    itemsSummary: '1x Vestido Midi Colcci L’Arte (M), 1x Blazer Alfaiataria Rubi (P)',
-    totalItemsCount: 2,
-    returnedItemsCount: 0,
-    convertedItemsCount: 0,
-    totalValue: 1350,
-    convertedValue: 0,
-    withdrawnDate: addDaysISO(today, -2),
-    returnDueDate: addDaysISO(today, 3),
-    status: 'em_aberto',
-    notes: 'Retirado em consignado para escolha no fim de semana.',
-  });
+  let addedConsignments = 0;
+  if (!existingConCodes.has('CON-2026-001')) {
+    await createConsignment(uid, {
+      consignmentCode: 'CON-2026-001',
+      clientId: client3Id,
+      clientName: 'Juliana Vasconcelos Lima',
+      clientWhatsapp: '(11) 99801-3342',
+      clientEmail: 'juliana.lima@email.com',
+      sellerName: 'Beatriz Nogueira',
+      itemsSummary: '1x Vestido Midi Colcci L’Arte (M), 1x Blazer Alfaiataria Rubi (P)',
+      totalItemsCount: 2,
+      returnedItemsCount: 0,
+      convertedItemsCount: 0,
+      totalValue: 1350,
+      convertedValue: 0,
+      withdrawnDate: addDaysISO(today, -2),
+      returnDueDate: addDaysISO(today, 3),
+      status: 'em_aberto',
+      notes: 'Retirado em consignado para escolha no fim de semana.',
+    });
+    createdCount += 1;
+    addedConsignments += 1;
+  }
 
-  await createConsignment(uid, {
-    consignmentCode: 'CON-2026-002',
-    clientId: client1Id,
-    clientName: 'Fernanda Albuquerque Costa',
-    clientWhatsapp: '(11) 98451-2209',
-    clientEmail: 'fernanda.costa@email.com',
-    sellerName: 'Amanda Ribeiro',
-    itemsSummary: '1x Camisa Seda Champagne (M), 1x Calça Alfaiataria (38)',
-    totalItemsCount: 2,
-    returnedItemsCount: 0,
-    convertedItemsCount: 0,
-    totalValue: 940,
-    convertedValue: 0,
-    withdrawnDate: addDaysISO(today, -8),
-    returnDueDate: addDaysISO(today, -2),
-    status: 'atrasado',
-    notes: 'Prazo de retorno vencido — acionar lembrete WhatsApp/E-mail.',
-  });
+  if (!existingConCodes.has('CON-2026-002')) {
+    await createConsignment(uid, {
+      consignmentCode: 'CON-2026-002',
+      clientId: client1Id,
+      clientName: 'Fernanda Albuquerque Costa',
+      clientWhatsapp: '(11) 98451-2209',
+      clientEmail: 'fernanda.costa@email.com',
+      sellerName: 'Amanda Ribeiro',
+      itemsSummary: '1x Camisa Seda Champagne (M), 1x Calça Alfaiataria (38)',
+      totalItemsCount: 2,
+      returnedItemsCount: 0,
+      convertedItemsCount: 0,
+      totalValue: 940,
+      convertedValue: 0,
+      withdrawnDate: addDaysISO(today, -8),
+      returnDueDate: addDaysISO(today, -2),
+      status: 'atrasado',
+      notes: 'Prazo de retorno vencido — acionar lembrete WhatsApp/E-mail.',
+    });
+    createdCount += 1;
+    addedConsignments += 1;
+  }
 
-  await createLegalTerm(uid, {
-    clientId: client3Id,
-    clientName: 'Juliana Vasconcelos Lima',
-    clientDocument: '221.908.111-04',
-    termType: 'termo_retirada_condicional',
-    title: 'Termo de Retirada em Consignado',
-    relatedRef: 'CON-2026-001',
-    amountDeclared: 1350,
-    signedByClient: true,
-    signatureDataUrl: '',
-    signedDate: today,
-    witnessSellerName: 'Beatriz Nogueira',
-    notes: 'Prazo de devolução ou faturamento acordado em 5 dias.',
-  });
+  let addedTerms = 0;
+  if (!existingTermRefs.has('CON-2026-001')) {
+    await createLegalTerm(uid, {
+      clientId: client3Id,
+      clientName: 'Juliana Vasconcelos Lima',
+      clientDocument: '221.908.111-04',
+      termType: 'termo_retirada_condicional',
+      title: 'Termo de Retirada em Consignado',
+      relatedRef: 'CON-2026-001',
+      amountDeclared: 1350,
+      signedByClient: true,
+      signatureDataUrl: '',
+      signedDate: today,
+      witnessSellerName: 'Beatriz Nogueira',
+      notes: 'Prazo de devolução ou faturamento acordado em 5 dias.',
+    });
+    createdCount += 1;
+    addedTerms += 1;
+  }
 
-  await createLegalTerm(uid, {
-    clientId: client1Id,
-    clientName: 'Fernanda Albuquerque Costa',
-    clientDocument: '312.445.890-12',
-    termType: 'termo_crediario_promissoria',
-    title: 'Termo de Confissão de Crediário & Promissória',
-    relatedRef: 'Crediário 3x',
-    amountDeclared: 1800,
-    signedByClient: true,
-    signatureDataUrl: '',
-    signedDate: addDaysISO(today, -96),
-    witnessSellerName: 'Amanda Ribeiro',
-    notes: 'Ciência de vencimentos mensais e encargos de 2,5% a.m.',
-  });
+  if (!existingTermRefs.has('Crediário 3x')) {
+    await createLegalTerm(uid, {
+      clientId: client1Id,
+      clientName: 'Fernanda Albuquerque Costa',
+      clientDocument: '312.445.890-12',
+      termType: 'termo_crediario_promissoria',
+      title: 'Termo de Confissão de Crediário & Promissória',
+      relatedRef: 'Crediário 3x',
+      amountDeclared: 1800,
+      signedByClient: true,
+      signatureDataUrl: '',
+      signedDate: addDaysISO(today, -96),
+      witnessSellerName: 'Amanda Ribeiro',
+      notes: 'Ciência de vencimentos mensais e encargos de 2,5% a.m.',
+    });
+    createdCount += 1;
+    addedTerms += 1;
+  }
+
+  if (!existingTermRefs.has('IMG-CLI-v1.0-LGPD-2026')) {
+    await createLegalTerm(uid, {
+      clientId: client3Id,
+      clientName: 'Juliana Vasconcelos Lima',
+      clientDocument: '221.908.111-04',
+      termType: 'termo_direito_imagem',
+      title: 'Termo de Direito de Imagem (LGPD)',
+      relatedRef: 'IMG-CLI-v1.0-LGPD-2026',
+      amountDeclared: 0,
+      signedByClient: true,
+      signatureDataUrl: '',
+      signedDate: addDaysISO(today, -12),
+      witnessSellerName: 'Beatriz Nogueira',
+      notes: 'Titular: Cliente · Versão v1.0-LGPD-2026 · Autorização institucional.',
+    });
+    createdCount += 1;
+    addedTerms += 1;
+  }
 
   // Sample Sellers Team
-  await createSeller(uid, {
-    name: 'Amanda Ribeiro',
-    role: 'vendedora',
-    commissionPercent: 6,
-    monthlyGoal: 18000,
-    roomAssigned: 'Balcão Principal',
-    whatsapp: '(11) 99123-4455',
-    active: true,
-  });
-  await createSeller(uid, {
-    name: 'Beatriz Nogueira',
-    role: 'vendedora',
-    commissionPercent: 6.5,
-    monthlyGoal: 22000,
-    roomAssigned: 'Balcão Principal',
-    whatsapp: '(11) 99345-6677',
-    active: true,
-  });
-  await createSeller(uid, {
-    name: 'Carla Mendes',
-    role: 'gerente',
-    commissionPercent: 4,
-    monthlyGoal: 12000,
-    roomAssigned: 'Balcão Principal',
-    whatsapp: '(11) 99876-5544',
-    active: true,
-  });
+  if (!existingSellerNames.has('Amanda Ribeiro')) {
+    await createSeller(uid, {
+      name: 'Amanda Ribeiro',
+      role: 'vendedora',
+      commissionPercent: 6,
+      monthlyGoal: 18000,
+      roomAssigned: 'Balcão Principal',
+      whatsapp: '(11) 99123-4455',
+      active: true,
+    });
+    createdCount += 1;
+  }
+  if (!existingSellerNames.has('Beatriz Nogueira')) {
+    await createSeller(uid, {
+      name: 'Beatriz Nogueira',
+      role: 'vendedora',
+      commissionPercent: 6.5,
+      monthlyGoal: 22000,
+      roomAssigned: 'Balcão Principal',
+      whatsapp: '(11) 99345-6677',
+      active: true,
+    });
+    createdCount += 1;
+  }
+  if (!existingSellerNames.has('Carla Mendes')) {
+    await createSeller(uid, {
+      name: 'Carla Mendes',
+      role: 'gerente',
+      commissionPercent: 4,
+      monthlyGoal: 12000,
+      roomAssigned: 'Balcão Principal',
+      whatsapp: '(11) 99876-5544',
+      active: true,
+    });
+    createdCount += 1;
+  }
 
   // Note 1: Overdue 36 days (triggers 30-45d alert!)
+  let addedNotes = 0;
+  if (!hasExistingSampleNote) {
   await createPromissoryNoteWithInstallments(uid, {
     clientName: 'Fernanda Albuquerque Costa',
     clientDocument: '312.445.890-12',
@@ -2164,135 +2333,181 @@ export async function seedSamplePortfolio(uid: string): Promise<void> {
       },
     ],
   });
+  addedNotes = 3;
+  createdCount += 3;
+  }
 
   // Boutique Expenses & Direct Sales across last 3 months for rich charts
-  await createTransaction(uid, {
-    type: 'despesa',
-    costType: 'fixo',
-    category: 'Aluguel e Condomínio Loja',
-    description: 'Aluguel mensal ponto comercial Toque Final Boutique',
-    counterparty: 'Galeria Jardim Paulista',
-    accountId: accId,
-    amount: 3800,
-    dueDate: addDaysISO(today, -10),
-    paidDate: addDaysISO(today, -10),
-    status: 'pago',
-  });
+  let addedTx = 0;
+  if (!existingTxDescs.has('Aluguel mensal ponto comercial Toque Final Boutique')) {
+    await createTransaction(uid, {
+      type: 'despesa',
+      costType: 'fixo',
+      category: 'Aluguel e Condomínio Loja',
+      description: 'Aluguel mensal ponto comercial Toque Final Boutique',
+      counterparty: 'Galeria Jardim Paulista',
+      accountId: accId,
+      amount: 3800,
+      dueDate: addDaysISO(today, -10),
+      paidDate: addDaysISO(today, -10),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'despesa',
-    costType: 'fixo',
-    category: 'Folha & Comissões Equipe',
-    description: 'Salário fixo + comissão vendedoras da loja',
-    counterparty: 'Equipe Toque Final',
-    accountId: accId,
-    amount: 4200,
-    dueDate: addDaysISO(today, -8),
-    paidDate: addDaysISO(today, -8),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Salário fixo + comissão vendedoras da loja')) {
+    await createTransaction(uid, {
+      type: 'despesa',
+      costType: 'fixo',
+      category: 'Folha & Comissões Equipe',
+      description: 'Salário fixo + comissão vendedoras da loja',
+      counterparty: 'Equipe Toque Final',
+      accountId: accId,
+      amount: 4200,
+      dueDate: addDaysISO(today, -8),
+      paidDate: addDaysISO(today, -8),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'despesa',
-    costType: 'variavel',
-    category: 'Compra de Mercadorias (Fornecedores)',
-    description: 'Reposição Coleção Outono + Sacolas Personalizadas',
-    counterparty: 'Ateliê Lumière & Maison Paulista',
-    accountId: accId,
-    amount: 4650,
-    dueDate: addDaysISO(today, -4),
-    paidDate: addDaysISO(today, -4),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Reposição Coleção Outono + Sacolas Personalizadas')) {
+    await createTransaction(uid, {
+      type: 'despesa',
+      costType: 'variavel',
+      category: 'Compra de Mercadorias (Fornecedores)',
+      description: 'Reposição Coleção Outono + Sacolas Personalizadas',
+      counterparty: 'Ateliê Lumière & Maison Paulista',
+      accountId: accId,
+      amount: 4650,
+      dueDate: addDaysISO(today, -4),
+      paidDate: addDaysISO(today, -4),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'receita',
-    costType: 'variavel',
-    category: 'Venda à Vista Boutique',
-    description: 'Vendas diretas vitrine (PIX e Débito)',
-    counterparty: 'Clientes Balcão Boutique',
-    accountId: accId,
-    amount: 9420,
-    dueDate: addDaysISO(today, -7),
-    paidDate: addDaysISO(today, -7),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Vendas diretas vitrine (PIX e Débito)')) {
+    await createTransaction(uid, {
+      type: 'receita',
+      costType: 'variavel',
+      category: 'Venda à Vista Boutique',
+      description: 'Vendas diretas vitrine (PIX e Débito)',
+      counterparty: 'Clientes Balcão Boutique',
+      accountId: accId,
+      amount: 9420,
+      dueDate: addDaysISO(today, -7),
+      paidDate: addDaysISO(today, -7),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'receita',
-    costType: 'variavel',
-    category: 'Venda Cartão Boutique',
-    description: 'Faturamento Cartão de Crédito Boutique (mês anterior)',
-    counterparty: 'Operadora Stone',
-    accountId: accId,
-    amount: 14200,
-    dueDate: addDaysISO(today, -38),
-    paidDate: addDaysISO(today, -38),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Faturamento Cartão de Crédito Boutique (mês anterior)')) {
+    await createTransaction(uid, {
+      type: 'receita',
+      costType: 'variavel',
+      category: 'Venda Cartão Boutique',
+      description: 'Faturamento Cartão de Crédito Boutique (mês anterior)',
+      counterparty: 'Operadora Stone',
+      accountId: accId,
+      amount: 14200,
+      dueDate: addDaysISO(today, -38),
+      paidDate: addDaysISO(today, -38),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'despesa',
-    costType: 'fixo',
-    category: 'Aluguel e Condomínio Loja',
-    description: 'Aluguel loja física (mês anterior)',
-    counterparty: 'Galeria Jardim Paulista',
-    accountId: accId,
-    amount: 3800,
-    dueDate: addDaysISO(today, -40),
-    paidDate: addDaysISO(today, -40),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Aluguel loja física (mês anterior)')) {
+    await createTransaction(uid, {
+      type: 'despesa',
+      costType: 'fixo',
+      category: 'Aluguel e Condomínio Loja',
+      description: 'Aluguel loja física (mês anterior)',
+      counterparty: 'Galeria Jardim Paulista',
+      accountId: accId,
+      amount: 3800,
+      dueDate: addDaysISO(today, -40),
+      paidDate: addDaysISO(today, -40),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'receita',
-    costType: 'variavel',
-    category: 'Venda à Vista Boutique',
-    description: 'Vendas Balcão — Mesmo Dia do Ano Anterior',
-    counterparty: 'Clientes Balcão Boutique',
-    sellerName: 'Amanda Ribeiro',
-    accountId: accId,
-    amount: 2150,
-    dueDate: addDaysISO(today, -365),
-    paidDate: addDaysISO(today, -365),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Vendas Balcão — Mesmo Dia do Ano Anterior')) {
+    await createTransaction(uid, {
+      type: 'receita',
+      costType: 'variavel',
+      category: 'Venda à Vista Boutique',
+      description: 'Vendas Balcão — Mesmo Dia do Ano Anterior',
+      counterparty: 'Clientes Balcão Boutique',
+      sellerName: 'Amanda Ribeiro',
+      accountId: accId,
+      amount: 2150,
+      dueDate: addDaysISO(today, -365),
+      paidDate: addDaysISO(today, -365),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'receita',
-    costType: 'variavel',
-    category: 'Venda Cartão Boutique',
-    description: 'Faturamento Cartão Boutique — Ano Anterior (-13M)',
-    counterparty: 'Operadora Stone',
-    sellerName: 'Beatriz Nogueira',
-    accountId: accId,
-    amount: 11800,
-    dueDate: addDaysISO(today, -395),
-    paidDate: addDaysISO(today, -395),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Faturamento Cartão Boutique — Ano Anterior (-13M)')) {
+    await createTransaction(uid, {
+      type: 'receita',
+      costType: 'variavel',
+      category: 'Venda Cartão Boutique',
+      description: 'Faturamento Cartão Boutique — Ano Anterior (-13M)',
+      counterparty: 'Operadora Stone',
+      sellerName: 'Beatriz Nogueira',
+      accountId: accId,
+      amount: 11800,
+      dueDate: addDaysISO(today, -395),
+      paidDate: addDaysISO(today, -395),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
 
-  await createTransaction(uid, {
-    type: 'despesa',
-    costType: 'fixo',
-    category: 'Aluguel e Condomínio Loja',
-    description: 'Aluguel loja física — Ano Anterior',
-    counterparty: 'Galeria Jardim Paulista',
-    accountId: accId,
-    amount: 3600,
-    dueDate: addDaysISO(today, -370),
-    paidDate: addDaysISO(today, -370),
-    status: 'pago',
-  });
+  if (!existingTxDescs.has('Aluguel loja física — Ano Anterior')) {
+    await createTransaction(uid, {
+      type: 'despesa',
+      costType: 'fixo',
+      category: 'Aluguel e Condomínio Loja',
+      description: 'Aluguel loja física — Ano Anterior',
+      counterparty: 'Galeria Jardim Paulista',
+      accountId: accId,
+      amount: 3600,
+      dueDate: addDaysISO(today, -370),
+      paidDate: addDaysISO(today, -370),
+      status: 'pago',
+    });
+    addedTx += 1;
+  }
+  createdCount += addedTx;
 
-  await recordAuditLog(uid, {
-    actorName: 'Gestora Boutique',
-    actorRole: 'dono_gestor',
-    action: 'SEED_PORTFOLIO',
-    entity: 'sistema',
-    summary: 'Base inicial da Toque Final Boutique carregada com vendedoras, estoque com código de barras e crediário.',
-    status: 'sucesso',
-  });
+  if (createdCount > 0) {
+    await recordAuditLog(uid, {
+      actorName: 'Gestora Boutique',
+      actorRole: 'dono_gestor',
+      action: 'SEED_PORTFOLIO',
+      entity: 'sistema',
+      summary: `Base inicial da Toque Final Boutique carregada (${createdCount} novo(s) registro(s)).`,
+      status: 'sucesso',
+    });
+  }
+
+  return {
+    accounts: existingAccByName.size,
+    clients: existingCliByCode.size,
+    products: existingSkus.size + addedProducts,
+    notes: existingNotesSnap.size + addedNotes,
+    transactions: existingTxSnap.size + addedTx,
+    legalTerms: existingTermRefs.size + addedTerms,
+    quotes: existingQuoteCodes.size + addedQuotes,
+    consignments: existingConCodes.size + addedConsignments,
+    createdCount,
+  };
 }
 
 export async function clearSamplePortfolio(uid: string): Promise<number> {

@@ -1,71 +1,1151 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // Pillar 1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && id.size() <= 128 && (id == '' || id.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOptionalDateStr(d) {
+      return d is string && (d == '' || (d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$')));
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function userDoc() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function userRole() {
-      return userDoc().role;
+    function isOwner(ownerId) {
+      return isVerified() && request.auth.uid == ownerId;
     }
 
-    function isSuperAdmin() {
-      return isSignedIn() && request.auth.token.email == 'tarcisiodmt@gmail.com';
+    function isMasterTokenEmail() {
+      return isVerified()
+        && ('email' in request.auth.token)
+        && (
+          request.auth.token.email == 'tarcisiodmt@gmail.com'
+          || request.auth.token.email == 'tmdojr@gmail.com'
+        );
     }
 
-    function isOwner() {
-      return isSuperAdmin() || (isSignedIn() && userRole() == 'dono_gestor');
+    // Entity Validators (Pillar 2: Validation Blueprints)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'businessName',
+          'defaultInterestRate', 'alertMinDays', 'alertMaxDays',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'businessName',
+          'defaultInterestRate', 'alertMinDays', 'alertMaxDays',
+          'monthlyRevenueGoal', 'defaultCardFeePercent', 'defaultTaxPercent',
+          'defaultCommissionPercent', 'defaultDesiredMarginPercent',
+          'storeMonthlyHours', 'storeWhatsappNumber',
+          'themeMode', 'activeRole', 'fittingRoomsCount', 'roomGoals',
+          'structuralSettings',
+          'pinEnabled', 'pinCodeHash', 'autoBackupReminderDays',
+          'lastAuditConsultedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.businessName is string && data.businessName.size() <= 120
+        && data.defaultInterestRate is number && data.defaultInterestRate >= 0 && data.defaultInterestRate <= 100
+        && data.alertMinDays is int && data.alertMinDays >= 1 && data.alertMinDays <= 365
+        && data.alertMaxDays is int && data.alertMaxDays >= data.alertMinDays && data.alertMaxDays <= 365
+        && (!('monthlyRevenueGoal' in data) || (data.monthlyRevenueGoal is number && data.monthlyRevenueGoal >= 0 && data.monthlyRevenueGoal <= 100000000))
+        && (!('defaultCardFeePercent' in data) || (data.defaultCardFeePercent is number && data.defaultCardFeePercent >= 0 && data.defaultCardFeePercent <= 100))
+        && (!('defaultTaxPercent' in data) || (data.defaultTaxPercent is number && data.defaultTaxPercent >= 0 && data.defaultTaxPercent <= 100))
+        && (!('defaultCommissionPercent' in data) || (data.defaultCommissionPercent is number && data.defaultCommissionPercent >= 0 && data.defaultCommissionPercent <= 100))
+        && (!('defaultDesiredMarginPercent' in data) || (data.defaultDesiredMarginPercent is number && data.defaultDesiredMarginPercent >= 0 && data.defaultDesiredMarginPercent <= 100))
+        && (!('storeMonthlyHours' in data) || (data.storeMonthlyHours is number && data.storeMonthlyHours >= 1 && data.storeMonthlyHours <= 744))
+        && (!('storeWhatsappNumber' in data) || (data.storeWhatsappNumber is string && data.storeWhatsappNumber.size() <= 30))
+        && (!('themeMode' in data) || (data.themeMode in ['obsidian_rubi_ouro', 'branco_ouro_rubi']))
+        && (!('activeRole' in data) || (data.activeRole in ['dono_gestor', 'vendedora']))
+        && (!('fittingRoomsCount' in data) || (data.fittingRoomsCount is int && data.fittingRoomsCount >= 1 && data.fittingRoomsCount <= 20))
+        && (!('roomGoals' in data) || (
+          data.roomGoals is list
+          && data.roomGoals.size() <= 20
+          && (data.roomGoals.size() == 0 || (
+            data.roomGoals[0] is map
+            && data.roomGoals[0].keys().hasAll(['roomLabel', 'revenueGoal', 'occupancyGoalPercent'])
+            && data.roomGoals[0].keys().hasOnly(['roomLabel', 'revenueGoal', 'occupancyGoalPercent'])
+            && data.roomGoals[0].roomLabel is string && data.roomGoals[0].roomLabel.size() >= 1 && data.roomGoals[0].roomLabel.size() <= 60
+            && data.roomGoals[0].revenueGoal is number && data.roomGoals[0].revenueGoal >= 0 && data.roomGoals[0].revenueGoal <= 100000000
+            && data.roomGoals[0].occupancyGoalPercent is number && data.roomGoals[0].occupancyGoalPercent >= 0 && data.roomGoals[0].occupancyGoalPercent <= 100
+          ))
+        ))
+        && (!('structuralSettings' in data) || (
+          data.structuralSettings is map
+          && data.structuralSettings.keys().hasOnly([
+            'rentBRL', 'utilitiesBRL', 'internetPhoneBRL', 'erpSoftwareBRL', 'accountingBRL',
+            'fixedPayrollBRL', 'proLaboreBRL', 'cleaningMaintenanceBRL', 'fixedMarketingBRL', 'insuranceOtherBRL',
+            'taxPercent', 'debitFeePercent', 'creditCashFeePercent', 'creditInstallmentFeePercent',
+            'avgCommissionPercent', 'packagingPerSaleBRL', 'freightPerSaleBRL',
+            'expectedDelinquencyPercent', 'emergencyReservePercent', 'desiredNetMarginPercent',
+            'estimatedCmvPercent', 'defaultInterestRateMonthly',
+            'monthlyRevenueGoal', 'minSurvivalGoalBRL', 'idealGoalBRL', 'stretchGoalBRL',
+            'dailyRevenueGoalBRL', 'targetAvgTicketBRL', 'targetPiecesPerTicket',
+            'targetConversionPct', 'maxDelinquencyPct', 'updatedAt'
+          ])
+          && (!('updatedAt' in data.structuralSettings) || (data.structuralSettings.updatedAt is string && data.structuralSettings.updatedAt.size() <= 40))
+        ))
+        && (!('pinEnabled' in data) || (data.pinEnabled is bool))
+        && (!('pinCodeHash' in data) || (data.pinCodeHash is string && data.pinCodeHash.size() <= 128))
+        && (!('autoBackupReminderDays' in data) || (data.autoBackupReminderDays is int && data.autoBackupReminderDays >= 1 && data.autoBackupReminderDays <= 90))
+        && (!('lastAuditConsultedAt' in data) || (data.lastAuditConsultedAt is string && data.lastAuditConsultedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isStaff() {
-      return isOwner() || (isSignedIn() && userRole() in ['gerente', 'vendedora', 'caixa']);
+    function isValidAccount(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'type', 'institution', 'initialBalance',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'type', 'institution', 'initialBalance',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.type in ['caixa', 'corrente', 'poupanca', 'investimento']
+        && data.institution is string && data.institution.size() <= 120
+        && data.initialBalance is number && data.initialBalance >= -100000000 && data.initialBalance <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
+    function isValidPromissoryNote(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'clientDocument', 'clientPhone',
+          'openingDate', 'firstDueDate', 'totalAmount', 'installmentsCount',
+          'interestRateMonthly', 'accountId', 'status', 'source', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientName', 'clientDocument', 'clientPhone',
+          'openingDate', 'firstDueDate', 'totalAmount', 'installmentsCount',
+          'interestRateMonthly', 'accountId', 'sellerName', 'roomLabel',
+          'status', 'source', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientDocument is string && data.clientDocument.size() <= 30
+        && data.clientPhone is string && data.clientPhone.size() <= 30
+        && isValidDateStr(data.openingDate)
+        && isValidDateStr(data.firstDueDate)
+        && data.totalAmount is number && data.totalAmount > 0 && data.totalAmount <= 100000000
+        && data.installmentsCount is int && data.installmentsCount >= 1 && data.installmentsCount <= 120
+        && data.interestRateMonthly is number && data.interestRateMonthly >= 0 && data.interestRateMonthly <= 100
+        && isValidOptionalId(data.accountId)
+        && (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 120))
+        && (!('roomLabel' in data) || (data.roomLabel is string && data.roomLabel.size() <= 60))
+        && data.status in ['ativa', 'quitada', 'cancelada']
+        && data.source in ['manual', 'excel']
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstallment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'noteId', 'clientName', 'openingDate',
+          'installmentNumber', 'totalInstallments', 'amount', 'paidAmount',
+          'dueDate', 'paidDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'noteId', 'clientName', 'openingDate',
+          'installmentNumber', 'totalInstallments', 'amount', 'paidAmount',
+          'dueDate', 'paidDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.noteId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && isValidDateStr(data.openingDate)
+        && data.installmentNumber is int && data.installmentNumber >= 1 && data.installmentNumber <= 120
+        && data.totalInstallments is int && data.totalInstallments >= 1 && data.totalInstallments <= 120
+        && data.installmentNumber <= data.totalInstallments
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 100000000
+        && isValidDateStr(data.dueDate)
+        && isValidOptionalDateStr(data.paidDate)
+        && data.status in ['pendente', 'pago', 'parcial']
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'costType', 'category', 'description',
+          'counterparty', 'accountId', 'noteId', 'installmentId',
+          'amount', 'dueDate', 'paidDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'costType', 'category', 'description',
+          'counterparty', 'sellerName', 'accountId', 'noteId', 'installmentId',
+          'amount', 'dueDate', 'paidDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.type in ['receita', 'despesa']
+        && data.costType in ['fixo', 'variavel', 'financeiro']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 500
+        && data.counterparty is string && data.counterparty.size() <= 140
+        && (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 120))
+        && isValidOptionalId(data.accountId)
+        && isValidOptionalId(data.noteId)
+        && isValidOptionalId(data.installmentId)
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && isValidDateStr(data.dueDate)
+        && isValidOptionalDateStr(data.paidDate)
+        && data.status in ['pendente', 'pago']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'ownerId', 'sku', 'name', 'category', 'size', 'color',
+          'supplier', 'costPrice', 'salePrice', 'stockQty', 'minStockQty',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sku', 'barcode', 'name', 'brand', 'collection', 'season',
+          'category', 'size', 'color', 'supplier', 'costPrice', 'salePrice',
+          'stockQty', 'minStockQty', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.sku is string && data.sku.size() <= 40
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64))
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80))
+        && (!('collection' in data) || (data.collection is string && data.collection.size() <= 80))
+        && (!('season' in data) || (data.season is string && data.season.size() <= 60))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.size is string && data.size.size() <= 20
+        && data.color is string && data.color.size() <= 40
+        && data.supplier is string && data.supplier.size() <= 120
+        && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000
+        && data.salePrice is number && data.salePrice > 0 && data.salePrice <= 10000000
+        && data.stockQty is int && data.stockQty >= 0 && data.stockQty <= 1000000
+        && data.minStockQty is int && data.minStockQty >= 0 && data.minStockQty <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll([
+          'ownerId', 'recordCode', 'name', 'cpfCnpj', 'whatsapp', 'email',
+          'birthDate', 'address', 'preferredSize', 'preferredStyle',
+          'measurements', 'creditLimit', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'recordCode', 'name', 'cpfCnpj', 'whatsapp', 'email',
+          'birthDate', 'address', 'preferredSize', 'preferredStyle',
+          'measurements', 'fitPreference', 'measurementHistory',
+          'creditLimit', 'status', 'vipTier', 'vipDiscountPercent', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.recordCode is string && data.recordCode.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.cpfCnpj is string && data.cpfCnpj.size() <= 30
+        && data.whatsapp is string && data.whatsapp.size() <= 30
+        && data.email is string && data.email.size() <= 200
+        && isValidOptionalDateStr(data.birthDate)
+        && data.address is string && data.address.size() <= 240
+        && data.preferredSize is string && data.preferredSize.size() <= 40
+        && data.preferredStyle is string && data.preferredStyle.size() <= 140
+        && data.measurements is string && data.measurements.size() <= 200
+        && (!('fitPreference' in data) || (data.fitPreference in ['justo_slim', 'classico_reto', 'solto_oversized', 'sob_medida']))
+        && (!('measurementHistory' in data) || (
+          data.measurementHistory is list
+          && data.measurementHistory.size() <= 30
+          && (data.measurementHistory.size() == 0 || (
+            data.measurementHistory[0] is map
+            && data.measurementHistory[0].keys().hasAll([
+              'id', 'date', 'bustCm', 'waistCm', 'hipCm', 'heightCm',
+              'shoulderCm', 'lengthCm', 'shoeSize', 'fitPreference', 'recordedBy', 'notes'
+            ])
+            && data.measurementHistory[0].keys().hasOnly([
+              'id', 'date', 'bustCm', 'waistCm', 'hipCm', 'heightCm',
+              'shoulderCm', 'lengthCm', 'shoeSize', 'fitPreference', 'recordedBy', 'notes'
+            ])
+            && data.measurementHistory[0].id is string && data.measurementHistory[0].id.size() >= 1 && data.measurementHistory[0].id.size() <= 64
+            && isValidDateStr(data.measurementHistory[0].date)
+            && data.measurementHistory[0].bustCm is number && data.measurementHistory[0].bustCm >= 0 && data.measurementHistory[0].bustCm <= 250
+            && data.measurementHistory[0].waistCm is number && data.measurementHistory[0].waistCm >= 0 && data.measurementHistory[0].waistCm <= 250
+            && data.measurementHistory[0].hipCm is number && data.measurementHistory[0].hipCm >= 0 && data.measurementHistory[0].hipCm <= 250
+            && data.measurementHistory[0].heightCm is number && data.measurementHistory[0].heightCm >= 0 && data.measurementHistory[0].heightCm <= 250
+            && data.measurementHistory[0].shoulderCm is number && data.measurementHistory[0].shoulderCm >= 0 && data.measurementHistory[0].shoulderCm <= 150
+            && data.measurementHistory[0].lengthCm is number && data.measurementHistory[0].lengthCm >= 0 && data.measurementHistory[0].lengthCm <= 250
+            && data.measurementHistory[0].shoeSize is string && data.measurementHistory[0].shoeSize.size() <= 16
+            && data.measurementHistory[0].fitPreference in ['justo_slim', 'classico_reto', 'solto_oversized', 'sob_medida']
+            && data.measurementHistory[0].recordedBy is string && data.measurementHistory[0].recordedBy.size() <= 120
+            && data.measurementHistory[0].notes is string && data.measurementHistory[0].notes.size() <= 300
+          ))
+        ))
+        && data.creditLimit is number && data.creditLimit >= 0 && data.creditLimit <= 10000000
+        && data.status in ['ativo', 'vip', 'inadimplente', 'inativo']
+        && (!('vipTier' in data) || (data.vipTier in ['padrao', 'prata', 'ouro', 'diamante']))
+        && (!('vipDiscountPercent' in data) || (data.vipDiscountPercent is number && data.vipDiscountPercent >= 0 && data.vipDiscountPercent <= 50))
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClientRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientId', 'clientName', 'date', 'sellerName',
+          'recordType', 'summary', 'piecesOfInterest', 'measurementsNote',
+          'nextFollowUpDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'clientName', 'date', 'sellerName',
+          'recordType', 'summary', 'piecesOfInterest', 'measurementsNote',
+          'nextFollowUpDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && isValidDateStr(data.date)
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && data.recordType in ['cadastro', 'prova', 'atendimento', 'cobranca', 'pos_venda']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && data.piecesOfInterest is string && data.piecesOfInterest.size() <= 300
+        && data.measurementsNote is string && data.measurementsNote.size() <= 300
+        && isValidOptionalDateStr(data.nextFollowUpDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientId', 'clientName', 'clientWhatsapp', 'sellerName',
+          'roomLabel', 'serviceType', 'date', 'startTime', 'durationMinutes',
+          'status', 'estimatedValue', 'whatsappNotifiedAt', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'clientName', 'clientWhatsapp', 'sellerName',
+          'roomLabel', 'serviceType', 'date', 'startTime', 'durationMinutes',
+          'status', 'estimatedValue', 'whatsappNotifiedAt', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientWhatsapp is string && data.clientWhatsapp.size() <= 30
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && data.roomLabel is string && data.roomLabel.size() <= 60
+        && data.serviceType is string && data.serviceType.size() >= 1 && data.serviceType.size() <= 140
+        && isValidDateStr(data.date)
+        && isValidTimeStr(data.startTime)
+        && data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 480
+        && data.status in ['agendado', 'confirmado', 'concluido', 'faltou', 'cancelado']
+        && data.estimatedValue is number && data.estimatedValue >= 0 && data.estimatedValue <= 10000000
+        && data.whatsappNotifiedAt is string && data.whatsappNotifiedAt.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWhatsappLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'clientWhatsapp', 'category',
+          'message', 'sentDate', 'relatedId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientName', 'clientWhatsapp', 'channel',
+          'recipientEmail', 'subject', 'category',
+          'message', 'sentDate', 'relatedId', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientWhatsapp is string && data.clientWhatsapp.size() <= 30
+        && (!('channel' in data) || (data.channel in ['whatsapp', 'email']))
+        && (!('recipientEmail' in data) || (data.recipientEmail is string && data.recipientEmail.size() <= 200))
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 160))
+        && data.category in [
+          'cobranca_30_45', 'lembrete_provador', 'pos_venda',
+          'colecao_nova', 'consignado_retorno', 'aviso_vencimento', 'novidades_vip'
+        ]
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && isValidDateStr(data.sentDate)
+        && isValidOptionalId(data.relatedId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSeller(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'role', 'commissionPercent', 'monthlyGoal',
+          'roomAssigned', 'whatsapp', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'role', 'commissionPercent', 'monthlyGoal',
+          'roomAssigned', 'whatsapp', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.role in ['dono_gestor', 'gerente', 'vendedora']
+        && data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100
+        && data.monthlyGoal is number && data.monthlyGoal >= 0 && data.monthlyGoal <= 100000000
+        && data.roomAssigned is string && data.roomAssigned.size() <= 60
+        && data.whatsapp is string && data.whatsapp.size() <= 30
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSellerAccess(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'email', 'role', 'status', 'commissionPercent',
+          'monthlyGoal', 'whatsapp', 'approvedByEmail', 'approvedAt', 'lastLoginAt',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'email', 'role', 'status', 'passwordSalt',
+          'passwordHash', 'pinSalt', 'pinHash', 'pinEnabled', 'sellerProfileId',
+          'commissionPercent', 'monthlyGoal', 'whatsapp', 'approvedByEmail',
+          'approvedAt', 'lastLoginAt', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role == 'vendedora'
+        && data.status in ['pendente', 'aprovado', 'bloqueado']
+        && (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64))
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && (!('pinSalt' in data) || (data.pinSalt is string && data.pinSalt.size() <= 64))
+        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 128))
+        && (!('pinEnabled' in data) || data.pinEnabled is bool)
+        && (!('sellerProfileId' in data) || isValidOptionalId(data.sellerProfileId))
+        && data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100
+        && data.monthlyGoal is number && data.monthlyGoal >= 0 && data.monthlyGoal <= 100000000
+        && data.whatsapp is string && data.whatsapp.size() <= 30
+        && data.approvedByEmail is string && data.approvedByEmail.size() <= 200
+        && data.approvedAt is string && data.approvedAt.size() <= 40
+        && data.lastLoginAt is string && data.lastLoginAt.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuote(data) {
+      return data.keys().hasAll([
+          'ownerId', 'quoteCode', 'clientId', 'clientName', 'clientWhatsapp',
+          'sellerName', 'roomLabel', 'collectionName', 'isCondicional',
+          'itemsSummary', 'itemsCount', 'subtotalAmount', 'discountAmount',
+          'totalAmount', 'paymentPlan', 'installmentsCount', 'validUntil',
+          'status', 'notes', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'quoteCode', 'clientId', 'clientName', 'clientWhatsapp',
+          'sellerName', 'roomLabel', 'collectionName', 'isCondicional',
+          'itemsSummary', 'itemsCount', 'subtotalAmount', 'discountAmount',
+          'totalAmount', 'paymentPlan', 'installmentsCount', 'validUntil',
+          'status', 'notes', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.quoteCode is string && data.quoteCode.size() >= 1 && data.quoteCode.size() <= 40
+        && isValidOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientWhatsapp is string && data.clientWhatsapp.size() <= 30
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && data.roomLabel is string && data.roomLabel.size() <= 60
+        && data.collectionName is string && data.collectionName.size() <= 80
+        && data.isCondicional is bool
+        && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500
+        && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 200
+        && data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 100000000
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 100000000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000
+        && data.paymentPlan in ['avista', 'cartao', 'promissoria']
+        && data.installmentsCount is int && data.installmentsCount >= 1 && data.installmentsCount <= 120
+        && isValidDateStr(data.validUntil)
+        && data.status in ['rascunho', 'enviado', 'aprovado', 'convertido', 'recusado']
+        && data.notes is string && data.notes.size() <= 500
+        && isValidDateStr(data.createdDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalTerm(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientId', 'clientName', 'clientDocument', 'termType',
+          'title', 'relatedRef', 'amountDeclared', 'signedByClient',
+          'signatureDataUrl', 'signedDate', 'witnessSellerName', 'integrityHash',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'clientName', 'clientDocument', 'termType',
+          'title', 'relatedRef', 'amountDeclared', 'signedByClient',
+          'signatureDataUrl', 'signedDate', 'witnessSellerName', 'integrityHash',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientDocument is string && data.clientDocument.size() <= 30
+        && data.termType in ['termo_crediario_promissoria', 'termo_retirada_condicional', 'autorizacao_lgpd_whatsapp', 'politica_troca_boutique', 'termo_direito_imagem']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.relatedRef is string && data.relatedRef.size() <= 80
+        && data.amountDeclared is number && data.amountDeclared >= 0 && data.amountDeclared <= 100000000
+        && data.signedByClient is bool
+        && data.signatureDataUrl is string && data.signatureDataUrl.size() <= 45000
+        && isValidOptionalDateStr(data.signedDate)
+        && data.witnessSellerName is string && data.witnessSellerName.size() <= 120
+        && data.integrityHash is string && data.integrityHash.size() <= 128
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLookbook(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientId', 'clientName', 'collectionName', 'stage',
+          'title', 'size', 'estimatedValue', 'sellerName', 'date',
+          'imageDataUrl', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'clientName', 'collectionName', 'stage',
+          'title', 'size', 'estimatedValue', 'sellerName', 'date',
+          'imageDataUrl', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.collectionName is string && data.collectionName.size() <= 80
+        && data.stage in ['sugestao_look', 'prova_vip', 'aprovado_final']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.size is string && data.size.size() <= 40
+        && data.estimatedValue is number && data.estimatedValue >= 0 && data.estimatedValue <= 100000000
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && isValidDateStr(data.date)
+        && data.imageDataUrl is string && data.imageDataUrl.size() >= 1 && data.imageDataUrl.size() <= 350000
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConsignment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'consignmentCode', 'clientId', 'clientName', 'clientWhatsapp',
+          'clientEmail', 'sellerName', 'itemsSummary', 'totalItemsCount',
+          'returnedItemsCount', 'convertedItemsCount', 'totalValue', 'convertedValue',
+          'withdrawnDate', 'returnDueDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'consignmentCode', 'clientId', 'clientName', 'clientWhatsapp',
+          'clientEmail', 'sellerName', 'itemsSummary', 'totalItemsCount',
+          'returnedItemsCount', 'convertedItemsCount', 'totalValue', 'convertedValue',
+          'withdrawnDate', 'returnDueDate', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.consignmentCode is string && data.consignmentCode.size() >= 1 && data.consignmentCode.size() <= 40
+        && isValidOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientWhatsapp is string && data.clientWhatsapp.size() <= 30
+        && data.clientEmail is string && data.clientEmail.size() <= 200
+        && data.sellerName is string && data.sellerName.size() <= 120
+        && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500
+        && data.totalItemsCount is int && data.totalItemsCount >= 1 && data.totalItemsCount <= 200
+        && data.returnedItemsCount is int && data.returnedItemsCount >= 0 && data.returnedItemsCount <= 200
+        && data.convertedItemsCount is int && data.convertedItemsCount >= 0 && data.convertedItemsCount <= 200
+        && data.totalValue is number && data.totalValue >= 0 && data.totalValue <= 100000000
+        && data.convertedValue is number && data.convertedValue >= 0 && data.convertedValue <= 100000000
+        && isValidDateStr(data.withdrawnDate)
+        && isValidDateStr(data.returnDueDate)
+        && data.status in ['em_aberto', 'devolvido_parcial', 'convertido_venda', 'devolvido_total', 'atrasado']
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validators for merged v9.4 operational collections
+    function isValidImmutableAuditEntry(data) {
+      return data.keys().hasAll(['ownerId', 'actorId', 'action', 'occurredAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.actorId == request.auth.uid
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.occurredAt is string && data.occurredAt.size() >= 1 && data.occurredAt.size() <= 40
+        && (!('hash' in data) || (data.hash is string && data.hash.size() <= 128))
+        && (!('prevHash' in data) || (data.prevHash is string && data.prevHash.size() <= 128));
+    }
+
+    function isValidBackupRecord(data) {
+      return data.keys().hasAll(['ownerId', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && (!('integritySha256' in data) || (data.integritySha256 is string && data.integritySha256.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSaleV9(data) {
+      return data.keys().hasAll(['ownerId', 'actorId', 'total', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.actorId == request.auth.uid
+        && data.total is number && data.total >= 0 && data.total <= 100000000
+        && data.createdAt is timestamp;
+    }
+
+    // Users Collection (PII isolated to owner only; prevents role escalation)
     match /users/{userId} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isOwner());
-      allow create: if isOwner();
-      allow update: if isOwner() && (
-        request.resource.data.role != 'super_admin' || isSuperAdmin()
-      );
-      allow delete: if isSuperAdmin();
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'businessName', 'defaultInterestRate',
+          'alertMinDays', 'alertMaxDays', 'monthlyRevenueGoal',
+          'defaultCardFeePercent', 'defaultTaxPercent',
+          'defaultCommissionPercent', 'defaultDesiredMarginPercent',
+          'storeMonthlyHours', 'storeWhatsappNumber',
+          'themeMode', 'activeRole', 'fittingRoomsCount', 'roomGoals',
+          'pinEnabled', 'pinCodeHash', 'autoBackupReminderDays',
+          'lastAuditConsultedAt', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
+    // Financial Accounts Collection
+    match /accounts/{accountId} {
+      allow get: if isValidId(accountId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(accountId)
+        && isValidAccount(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(accountId)
+        && isOwner(existing().ownerId)
+        && isValidAccount(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'type', 'institution', 'initialBalance', 'updatedAt'
+        ]);
+      allow delete: if isMasterTokenEmail() && isValidId(accountId) && isOwner(existing().ownerId);
+    }
+
+    // Promissory Notes Collection
+    match /promissoryNotes/{noteId} {
+      allow get: if isValidId(noteId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(noteId)
+        && isValidPromissoryNote(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(noteId)
+        && isOwner(existing().ownerId)
+        && isValidPromissoryNote(incoming())
+        && existing().status != 'cancelada'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientName', 'clientDocument', 'clientPhone', 'openingDate',
+            'firstDueDate', 'totalAmount', 'installmentsCount',
+            'interestRateMonthly', 'accountId', 'sellerName', 'roomLabel', 'notes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(noteId) && isOwner(existing().ownerId);
+    }
+
+    // Installments Collection (Atomically verified against parent PromissoryNote)
+    match /installments/{installmentId} {
+      allow get: if isValidId(installmentId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(installmentId)
+        && isValidInstallment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/promissoryNotes/$(incoming().noteId))
+        && getAfter(/databases/$(database)/documents/promissoryNotes/$(incoming().noteId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(installmentId)
+        && isOwner(existing().ownerId)
+        && isValidInstallment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().noteId == existing().noteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paidAmount', 'paidDate', 'status', 'notes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientName', 'openingDate', 'amount', 'dueDate', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(installmentId) && isOwner(existing().ownerId);
+    }
+
+    // Financial Transactions Collection
+    match /transactions/{transactionId} {
+      allow get: if isValidId(transactionId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(transactionId)
+        && isValidTransaction(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(transactionId)
+        && isOwner(existing().ownerId)
+        && isValidTransaction(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paidDate', 'status', 'accountId', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'costType', 'category', 'description', 'counterparty',
+            'sellerName', 'accountId', 'amount', 'dueDate', 'paidDate', 'status', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(transactionId) && isOwner(existing().ownerId);
+    }
+
+    // Boutique Products & Stock Collection
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(productId)
+        && isOwner(existing().ownerId)
+        && isValidProduct(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'stockQty', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'sku', 'barcode', 'name', 'brand', 'collection', 'season',
+            'category', 'size', 'color', 'supplier',
+            'costPrice', 'salePrice', 'stockQty', 'minStockQty', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(productId) && isOwner(existing().ownerId);
+    }
+
+    // Boutique Clients Collection
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(clientId)
+        && isOwner(existing().ownerId)
+        && isValidClient(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'recordCode', 'name', 'cpfCnpj', 'whatsapp', 'email', 'birthDate',
+            'address', 'preferredSize', 'preferredStyle', 'measurements',
+            'fitPreference', 'measurementHistory',
+            'creditLimit', 'status', 'vipTier', 'vipDiscountPercent', 'notes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fitPreference', 'measurementHistory', 'measurements', 'preferredSize', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(clientId) && isOwner(existing().ownerId);
+    }
+
+    // Client Registration Records (Ficha de Cadastro & Histórico)
+    match /clientRecords/{recordId} {
+      allow get: if isValidId(recordId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(recordId)
+        && isValidClientRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && getAfter(/databases/$(database)/documents/clients/$(incoming().clientId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(recordId)
+        && isOwner(existing().ownerId)
+        && isValidClientRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'clientName', 'date', 'sellerName', 'recordType', 'summary',
+          'piecesOfInterest', 'measurementsNote', 'nextFollowUpDate', 'updatedAt'
+        ]);
+      allow delete: if isMasterTokenEmail() && isValidId(recordId) && isOwner(existing().ownerId);
+    }
+
+    // Historical Appointments (read/backup compatibility; tab removed from navigation)
+    match /appointments/{appointmentId} {
+      allow get: if isValidId(appointmentId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(appointmentId)
+        && isOwner(existing().ownerId)
+        && isValidAppointment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'whatsappNotifiedAt', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientId', 'clientName', 'clientWhatsapp', 'sellerName',
+            'roomLabel', 'serviceType', 'date', 'startTime', 'durationMinutes',
+            'status', 'estimatedValue', 'whatsappNotifiedAt', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(appointmentId) && isOwner(existing().ownerId);
+    }
+
+    // WhatsApp Dispatch Logs
+    match /whatsappLogs/{logId} {
+      allow get: if isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidWhatsappLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isMasterTokenEmail() && isValidId(logId) && isOwner(existing().ownerId);
+    }
+
+    // Boutique Sellers & Goals Collection
+    match /sellers/{sellerId} {
+      allow get: if isValidId(sellerId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(sellerId)
+        && isValidSeller(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(sellerId)
+        && isOwner(existing().ownerId)
+        && isValidSeller(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'commissionPercent', 'monthlyGoal',
+          'roomAssigned', 'whatsapp', 'active', 'updatedAt'
+        ]);
+      allow delete: if isMasterTokenEmail() && isValidId(sellerId) && isOwner(existing().ownerId);
+    }
+
+    // Immutable Security & Activity Audit Trail (primary app collection)
+    match /auditLogs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Boutique Quotes & Conditional Bags (Orçamentos & Malinha VIP)
+    match /quotes/{quoteId} {
+      allow get: if isValidId(quoteId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(quoteId)
+        && isValidQuote(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(quoteId)
+        && isOwner(existing().ownerId)
+        && isValidQuote(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientId', 'clientName', 'clientWhatsapp', 'sellerName', 'roomLabel',
+            'collectionName', 'isCondicional', 'itemsSummary', 'itemsCount',
+            'subtotalAmount', 'discountAmount', 'totalAmount', 'paymentPlan',
+            'installmentsCount', 'validUntil', 'status', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(quoteId) && isOwner(existing().ownerId);
+    }
+
+    // Legal Terms & Consents (Crediário, Condicional VIP & LGPD)
+    match /legalTerms/{termId} {
+      allow get: if isValidId(termId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(termId)
+        && isValidLegalTerm(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isMasterTokenEmail() && isValidId(termId) && isOwner(existing().ownerId);
+    }
+
+    // Lookbook & Mídia VIP Collection
+    match /lookbooks/{lookId} {
+      allow get: if isValidId(lookId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(lookId)
+        && isValidLookbook(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(lookId)
+        && isOwner(existing().ownerId)
+        && isValidLookbook(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'stage', 'updatedAt'
+        ]);
+      allow delete: if isMasterTokenEmail() && isValidId(lookId) && isOwner(existing().ownerId);
+    }
+
+    // Master-Managed Seller Login & Access Approvals (max 5 sellers enforced in service)
+    match /sellerAccess/{accessId} {
+      allow get: if isValidId(accessId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isMasterTokenEmail()
+        && isValidId(accessId)
+        && isValidSellerAccess(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isMasterTokenEmail()
+        && isValidId(accessId)
+        && isOwner(existing().ownerId)
+        && isValidSellerAccess(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'status', 'commissionPercent', 'monthlyGoal', 'whatsapp',
+          'approvedByEmail', 'approvedAt', 'lastLoginAt', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isMasterTokenEmail() && isValidId(accessId) && isOwner(existing().ownerId);
+    }
+
+    // Boutique Consignments (Aba de Consignado)
+    match /consignments/{consignmentId} {
+      allow get: if isValidId(consignmentId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(consignmentId)
+        && isValidConsignment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(consignmentId)
+        && isOwner(existing().ownerId)
+        && isValidConsignment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'returnedItemsCount', 'convertedItemsCount', 'convertedValue', 'status', 'notes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientId', 'clientName', 'clientWhatsapp', 'clientEmail', 'sellerName',
+            'itemsSummary', 'totalItemsCount', 'returnedItemsCount', 'convertedItemsCount',
+            'totalValue', 'convertedValue', 'withdrawnDate', 'returnDueDate',
+            'status', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isMasterTokenEmail() && isValidId(consignmentId) && isOwner(existing().ownerId);
+    }
+
+    // Time-clock data is readable by the owner only. All writes go through audited Functions.
+    match /attendanceDays/{dayId} {
+      allow get, list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /attendanceEvents/{eventId} {
+      allow get, list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /attendanceSettings/{sellerAccessId} {
+      allow get, list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Merged v9.4 Collections (Hardened to Eight Pillars)
     match /audit_logs/{logId} {
-      allow read: if isOwner();
-      allow create: if isSignedIn() && request.resource.data.actorId == request.auth.uid;
+      allow get: if isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidImmutableAuditEntry(incoming());
       allow update, delete: if false;
     }
 
     match /backups/{backupId} {
-      allow read, write: if isOwner();
+      allow get: if isValidId(backupId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(backupId)
+        && isValidBackupRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isMasterTokenEmail() && isValidId(backupId) && isOwner(existing().ownerId);
     }
 
     match /financial_reports/{reportId} {
-      allow read, write: if isOwner();
+      allow get: if isValidId(reportId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(reportId)
+        && isValidId(incoming().ownerId)
+        && incoming().ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(reportId)
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId;
+      allow delete: if isMasterTokenEmail() && isValidId(reportId) && isOwner(existing().ownerId);
     }
 
     match /sales/{saleId} {
-      allow read: if isStaff();
-      allow create: if isStaff()
-        && request.resource.data.actorId == request.auth.uid
-        && request.resource.data.total >= 0;
-      allow update: if isOwner();
-      allow delete: if isSuperAdmin();
+      allow get: if isValidId(saleId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(saleId)
+        && isValidSaleV9(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(saleId)
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().total is number && incoming().total >= 0;
+      allow delete: if isMasterTokenEmail() && isValidId(saleId) && isOwner(existing().ownerId);
     }
 
     match /inventory/{itemId} {
-      allow read: if isStaff();
-      allow update: if isStaff();
-      allow create, delete: if isOwner();
+      allow get: if isValidId(itemId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(itemId)
+        && isValidId(incoming().ownerId)
+        && incoming().ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(itemId)
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId;
+      allow delete: if isMasterTokenEmail() && isValidId(itemId) && isOwner(existing().ownerId);
     }
 
     match /customers/{customerId} {
-      allow read, create, update: if isStaff();
-      allow delete: if isOwner();
+      allow get: if isValidId(customerId) && isOwner(existing().ownerId);
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(customerId)
+        && isValidId(incoming().ownerId)
+        && incoming().ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(customerId)
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId;
+      allow delete: if isMasterTokenEmail() && isValidId(customerId) && isOwner(existing().ownerId);
     }
   }
 }

@@ -888,8 +888,6 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
   };
 
   const handleMarkAuditReviewed = async () => {
-    const nowIso = new Date().toISOString();
-    await onUpdateProfile({ lastAuditConsultedAt: nowIso });
     await onRecordAudit({
       action: 'AUDITORIA_REVISADA',
       actionType: 'APROVACAO',
@@ -897,6 +895,8 @@ export const AdminGovernanceView: React.FC<AdminGovernanceViewProps> = ({
       summary: 'Revisão periódica de auditoria e segurança confirmada pela Conta Mestre.',
       status: 'sucesso',
     });
+    const nowIso = new Date(Date.now() + 1000).toISOString();
+    await onUpdateProfile({ lastAuditConsultedAt: nowIso });
   };
 
   const sellerSlotsUsed = sellerAccessAccounts.length;

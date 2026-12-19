@@ -45,6 +45,7 @@ import {
   SaleTransactionRecord,
   StockReservation,
   StoreCreditEntry,
+  VipLoyaltyTier,
   WhatsappDispatchLog,
   WishlistItem,
 } from '../types/finance';
@@ -58,6 +59,12 @@ import {
 import { maskSensitiveDocument, maskSensitivePhone } from '../lib/rbac';
 import { SCORE_TIER_META } from '../lib/clientScoreEngine';
 import { formatBrazilianTaxId, validateBrazilianTaxId } from '../lib/brazilianTaxId';
+import {
+  getVipTierConfig,
+  normalizeVipTier,
+  resolveClientVipDiscount,
+  VIP_LOYALTY_TIERS,
+} from '../lib/vipLoyalty';
 import { UnifiedClientDossierModal } from './UnifiedClientDossierModal';
 
 interface ClientsViewProps {
@@ -296,6 +303,7 @@ export function ClientsView({
   const [measurements, setMeasurements] = useState('');
   const [creditLimit, setCreditLimit] = useState('2500');
   const [status, setStatus] = useState<ClientStatus>('ativo');
+  const [vipTier, setVipTier] = useState<VipLoyaltyTier>('padrao');
   const [notesText, setNotesText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -674,6 +682,7 @@ export function ClientsView({
     setMeasurements('');
     setCreditLimit('2500');
     setStatus('ativo');
+    setVipTier('padrao');
     setNotesText('');
     setFormError(null);
     setModalOpen(true);
@@ -693,6 +702,7 @@ export function ClientsView({
     setMeasurements(c.measurements);
     setCreditLimit(String(c.creditLimit));
     setStatus(c.status);
+    setVipTier(normalizeVipTier(c.vipTier));
     setNotesText(c.notes);
     setFormError(null);
     setModalOpen(true);
@@ -715,6 +725,7 @@ export function ClientsView({
 
     setSaving(true);
     try {
+      const tierCfg = getVipTierConfig(vipTier);
       const payload = {
         recordCode: recordCode.trim() || `TF-${String(clients.length + 1).padStart(3, '0')}`,
         name: name.trim(),
@@ -728,6 +739,8 @@ export function ClientsView({
         measurements: measurements.trim(),
         creditLimit: Math.max(0, Number(creditLimit) || 0),
         status,
+        vipTier: tierCfg.tier,
+        vipDiscountPercent: tierCfg.discountPercent,
         notes: notesText.trim(),
       };
       if (editingClient) {
@@ -1103,11 +1116,24 @@ export function ClientsView({
                             <span className="font-semibold text-white group-hover:text-amber-300 transition-colors truncate">
                               {client.name}
                             </span>
-                            {client.status === 'vip' && (
-                              <span className="text-[10px] font-bold uppercase text-amber-400 shrink-0">
-                                ★ VIP
-                              </span>
-                            )}
+                            {(() => {
+                              const vip = resolveClientVipDiscount(client);
+                              if (vip.discountPercent > 0) {
+                                return (
+                                  <span
+                                    className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${getVipTierConfig(vip.tier).badgeClass}`}
+                                    title={`Desconto automático de ${vip.discountPercent}% em novas vendas`}
+                                  >
+                                    {vip.shortLabel}
+                                  </span>
+                                );
+                              }
+                              return client.status === 'vip' ? (
+                                <span className="text-[10px] font-bold uppercase text-amber-400 shrink-0">
+                                  ★ VIP
+                                </span>
+                              ) : null;
+                            })()}
                           </div>
                           <p className="text-[11px] font-mono text-zinc-400 truncate">
                             {client.recordCode} · {client.preferredSize || 'Único'} · {RFM_LABELS[row.rfmSegment]}
@@ -2079,6 +2105,36 @@ export function ClientsView({
                     <option value="inativo">Inativo</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-amber-500/35 bg-amber-950/15 p-3 space-y-1.5">
+                <label className="text-xs font-semibold text-amber-300 flex items-center justify-between gap-2">
+                  <span>Nível de Fidelidade VIP (Desconto Automático no PDV)</span>
+                  <span className="font-mono text-amber-200">
+                    {getVipTierConfig(vipTier).discountPercent}% desc.
+                  </span>
+                </label>
+                <select
+                  value={vipTier}
+                  onChange={(e) => {
+                    const nextTier = normalizeVipTier(e.target.value);
+                    setVipTier(nextTier);
+                    if (nextTier !== 'padrao' && status === 'ativo') {
+                      setStatus('vip');
+                    }
+                  }}
+                  aria-label="Nível de Fidelidade VIP"
+                  className="w-full px-3 py-2 text-sm bg-[#18181B] border border-amber-500/40 rounded-lg text-white focus:outline-none focus:border-amber-400"
+                >
+                  {VIP_LOYALTY_TIERS.map((tier) => (
+                    <option key={tier.tier} value={tier.tier}>
+                      {tier.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-zinc-400">
+                  {getVipTierConfig(vipTier).description}
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

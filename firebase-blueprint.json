@@ -95,6 +95,10 @@
             }
           }
         },
+        "structuralSettings": {
+          "type": "object",
+          "description": "Estrutura financeira completa da loja (custos fixos mensais, variáveis, impostos, taxas e metas editáveis/sugeridas)."
+        },
         "pinEnabled": {
           "type": "boolean",
           "description": "Ativa bloqueio rápido por PIN de 6 dígitos no caixa."

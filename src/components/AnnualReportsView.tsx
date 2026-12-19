@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
+import * as XLSX from '@e965/xlsx';
 import {
   Area,
   Bar,
@@ -16,15 +17,17 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Clock, Download, TrendingUp, Wallet } from 'lucide-react';
+import { Clock, Download, FileSpreadsheet, Printer, TrendingUp, Wallet } from 'lucide-react';
 import {
   BoutiqueAppointment,
   BoutiqueConsignment,
+  BoutiqueSeller,
   FinancialHealthMonthPoint,
   FinancialMetrics,
   FinancialTransaction,
   InstallmentComputed,
   PromissoryNote,
+  SaleTransactionRecord,
 } from '../types/finance';
 import {
   computeDailyComparativeSeries,
@@ -36,6 +39,7 @@ import {
   formatPercent,
 } from '../lib/financeEngine';
 import { downloadAnnualReportPdf, downloadComparativeReportPdf } from '../lib/pdfReport';
+import { escapeHtml } from '../lib/reportExport';
 
 interface AnnualReportsViewProps {
   businessName: string;
@@ -48,6 +52,8 @@ interface AnnualReportsViewProps {
   metrics: FinancialMetrics;
   storeMonthlyHours: number;
   monthlyRevenueGoal: number;
+  saleRecords?: SaleTransactionRecord[];
+  sellers?: BoutiqueSeller[];
 }
 
 const TOOLTIP_STYLE = {
@@ -69,6 +75,8 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
   metrics,
   storeMonthlyHours,
   monthlyRevenueGoal,
+  saleRecords = [],
+  sellers = [],
 }) => {
   const [comparisonYear, setComparisonYear] = React.useState(new Date().getFullYear());
   const [comparisonDays, setComparisonDays] = React.useState(30);
@@ -146,6 +154,192 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
       })),
     [annualHealthSeries]
   );
+
+  // Full Jan-Dec Monthly Breakdown for comparisonYear
+  const janDecBreakdown = useMemo(() => {
+    const monthNames = [
+      'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+      'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+    ];
+    const avgCommPct =
+      sellers.length > 0
+        ? sellers.reduce((acc, s) => acc + (s.commissionPercent || 5), 0) / sellers.length
+        : 5;
+
+    const raw = monthNames.map((name, idx) => {
+      const monthKey = `${comparisonYear}-${String(idx + 1).padStart(2, '0')}`;
+      const mSales = saleRecords.filter(
+        (s) => s.status !== 'cancelada' && (s.saleDate || '').startsWith(monthKey)
+      );
+      const salesGross = mSales.reduce((sum, s) => sum + s.subtotalBRL, 0);
+      const discounts = mSales.reduce((sum, s) => sum + s.discountBRL, 0);
+      const salesCount = mSales.length;
+
+      const mPaidRevTx = transactions
+        .filter(
+          (t) =>
+            t.type === 'receita' &&
+            t.status === 'pago' &&
+            ((t.paidDate || t.dueDate || '').startsWith(monthKey))
+        )
+        .reduce((sum, t) => sum + t.amount, 0);
+
+      const mNotesIssued = notes
+        .filter((n) => n.status !== 'cancelada' && (n.openingDate || '').startsWith(monthKey))
+        .reduce((sum, n) => sum + n.totalAmount, 0);
+      const mNotesCount = notes.filter(
+        (n) => n.status !== 'cancelada' && (n.openingDate || '').startsWith(monthKey)
+      ).length;
+
+      const grossRevenue = Number(Math.max(salesGross, mPaidRevTx + mNotesIssued * 0.5).toFixed(2));
+      const receipts = Number(mPaidRevTx.toFixed(2));
+      const delinquency = Number(
+        installments
+          .filter(
+            (i) =>
+              i.noteStatus !== 'cancelada' &&
+              i.dueDate.startsWith(monthKey) &&
+              i.remainingAmount > 0 &&
+              i.daysOverdue > 0
+          )
+          .reduce((sum, i) => sum + i.remainingAmount, 0)
+          .toFixed(2)
+      );
+
+      const totalCount = salesCount || mNotesCount;
+      const avgTicket = totalCount > 0 ? Number((grossRevenue / totalCount).toFixed(2)) : 0;
+      const commissionEst = Number((grossRevenue * (avgCommPct / 100)).toFixed(2));
+      const goalPct =
+        monthlyRevenueGoal > 0 ? Number(((grossRevenue / monthlyRevenueGoal) * 100).toFixed(1)) : 0;
+
+      return {
+        monthIndex: idx,
+        monthShort: name.slice(0, 3),
+        monthName: name,
+        grossRevenue,
+        discounts: Number(discounts.toFixed(2)),
+        receipts,
+        delinquency,
+        avgTicket,
+        commissionEst,
+        goalPct,
+        momPct: null as number | null,
+      };
+    });
+
+    for (let i = 1; i < raw.length; i += 1) {
+      const prev = raw[i - 1].grossRevenue;
+      const cur = raw[i].grossRevenue;
+      if (prev > 0) {
+        raw[i].momPct = Number((((cur - prev) / prev) * 100).toFixed(1));
+      }
+    }
+    return raw;
+  }, [comparisonYear, installments, monthlyRevenueGoal, notes, saleRecords, sellers, transactions]);
+
+  const [janDecChartMode, setJanDecChartMode] = useState<'barras' | 'linha' | 'taxa'>('barras');
+
+  const janDecChartSeries = useMemo(
+    () =>
+      janDecBreakdown.map((r) => ({
+        ...r,
+        receiptRatePct:
+          r.grossRevenue > 0 ? Number(Math.min(200, (r.receipts / r.grossRevenue) * 100).toFixed(1)) : 0,
+      })),
+    [janDecBreakdown]
+  );
+
+  const janDecTotals = useMemo(() => {
+    const gross = janDecBreakdown.reduce((sum, r) => sum + r.grossRevenue, 0);
+    const receipts = janDecBreakdown.reduce((sum, r) => sum + r.receipts, 0);
+    const delinquency = janDecBreakdown.reduce((sum, r) => sum + r.delinquency, 0);
+    const discounts = janDecBreakdown.reduce((sum, r) => sum + r.discounts, 0);
+    const receiptRatePct = gross > 0 ? (receipts / gross) * 100 : 0;
+    return { gross, receipts, delinquency, discounts, receiptRatePct };
+  }, [janDecBreakdown]);
+
+  const exportJanDecCsv = () => {
+    const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+    const lines = [
+      ['Mês', 'Faturamento Bruto (R$)', 'Descontos (R$)', 'Recebimentos (R$)', 'Inadimplência (R$)', 'Ticket Médio (R$)', 'Comissão Est. (R$)', 'Meta (%)', 'MoM (%)'].map(esc).join(';'),
+      ...janDecBreakdown.map((r) =>
+        [
+          r.monthName,
+          r.grossRevenue.toFixed(2).replace('.', ','),
+          r.discounts.toFixed(2).replace('.', ','),
+          r.receipts.toFixed(2).replace('.', ','),
+          r.delinquency.toFixed(2).replace('.', ','),
+          r.avgTicket.toFixed(2).replace('.', ','),
+          r.commissionEst.toFixed(2).replace('.', ','),
+          `${r.goalPct.toFixed(1)}%`,
+          r.momPct === null ? '—' : `${r.momPct > 0 ? '+' : ''}${r.momPct.toFixed(1)}%`,
+        ].map(esc).join(';')
+      ),
+    ];
+    const blob = new Blob(['\uFEFF', lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Desdobramento_Mensal_Jan_Dez_${comparisonYear}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const exportJanDecExcel = () => {
+    const data = janDecBreakdown.map((r) => ({
+      Mês: r.monthName,
+      'Faturamento Bruto (R$)': r.grossRevenue,
+      'Descontos (R$)': r.discounts,
+      'Recebimentos (R$)': r.receipts,
+      'Inadimplência (R$)': r.delinquency,
+      'Ticket Médio (R$)': r.avgTicket,
+      'Comissão Est. (R$)': r.commissionEst,
+      'Meta (%)': r.goalPct,
+      'Comparativo MoM (%)': r.momPct === null ? '—' : `${r.momPct > 0 ? '+' : ''}${r.momPct}%`,
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(data);
+    XLSX.utils.book_append_sheet(wb, ws, `Jan-Dez ${comparisonYear}`);
+    XLSX.writeFile(wb, `Desdobramento_Mensal_Jan_Dez_${comparisonYear}.xlsx`);
+  };
+
+  const printJanDecReport = () => {
+    const rowsHtml = janDecBreakdown
+      .map(
+        (r) => `
+      <tr>
+        <td><strong>${escapeHtml(r.monthName)}</strong></td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.grossRevenue))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.discounts))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.receipts))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.delinquency))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.avgTicket))}</td>
+        <td style="text-align:right;font-family:monospace">${escapeHtml(formatCurrencyBRL(r.commissionEst))} (${escapeHtml(r.goalPct.toFixed(1))}%)</td>
+        <td style="text-align:right;font-family:monospace">${r.momPct === null ? '—' : escapeHtml(`${r.momPct > 0 ? '+' : ''}${r.momPct.toFixed(1)}%`)}</td>
+      </tr>`
+      )
+      .join('');
+    const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"/><title>Relatório Anual Jan-Dez ${comparisonYear}</title><style>@page{size:landscape;margin:12mm}body{font-family:system-ui,sans-serif;font-size:11px;color:#111}h1{font-size:18px;margin:0}p{color:#555;margin:4px 0 12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ddd;padding:6px}th{background:#18181b;color:#f59e0b;text-align:left;font-size:10px;text-transform:uppercase}</style></head><body><h1>${escapeHtml(businessName)} — Relatório Anual (Jan–Dez ${comparisonYear})</h1><p>Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))}</p><table><thead><tr><th>Mês</th><th style="text-align:right">Fat. Bruto</th><th style="text-align:right">Descontos</th><th style="text-align:right">Recebimentos</th><th style="text-align:right">Inadimplência</th><th style="text-align:right">Ticket Médio</th><th style="text-align:right">Comissão / Meta</th><th style="text-align:right">MoM</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (doc && iframe.contentWindow) {
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(() => {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        setTimeout(() => document.body.removeChild(iframe), 1200);
+      }, 200);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -251,6 +445,195 @@ export const AnnualReportsView: React.FC<AnnualReportsViewProps> = ({
             Custo fixo/h: <span className="font-mono text-zinc-300">{formatCurrencyBRL(annualTotals.fixedCostPerHour)}</span> · Lucro/h:{' '}
             <span className="font-mono text-emerald-400">{formatCurrencyBRL(annualTotals.profitPerHour)}</span>
           </p>
+        </div>
+      </section>
+
+      {/* Dedicated Jan–Dec Annual Breakdown Section */}
+      <section className="bg-[#111114] border border-amber-500/35 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400">
+              Desdobramento Mensal · Janeiro a Dezembro
+            </span>
+            <h3 className="font-display text-base font-bold text-white mt-0.5">
+              Relatório Mensal Consolidado — Ano {comparisonYear}
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Faturamento bruto, descontos, recebimentos, inadimplência, ticket médio, comissão/meta e comparativo MoM.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filtrar ano do desdobramento mensal"
+              value={comparisonYear}
+              onChange={(e) => setComparisonYear(Number(e.target.value))}
+              className="px-3 py-2 text-xs rounded-lg bg-[#18181B] border border-zinc-700 text-white"
+            >
+              {comparisonYears.map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={exportJanDecCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-zinc-200 bg-[#18181B] border border-zinc-700 hover:border-amber-400 rounded-lg"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-400" />
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={exportJanDecExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel
+            </button>
+            <button
+              type="button"
+              onClick={printJanDecReport}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Imprimir
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3">
+            <p className="text-[11px] text-zinc-400">Faturamento Bruto ({comparisonYear})</p>
+            <p className="font-mono tabular-nums text-base font-bold text-amber-300 mt-0.5">
+              {formatCurrencyBRL(janDecTotals.gross)}
+            </p>
+          </div>
+          <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3">
+            <p className="text-[11px] text-zinc-400">Recebimentos ({comparisonYear})</p>
+            <p className="font-mono tabular-nums text-base font-bold text-emerald-400 mt-0.5">
+              {formatCurrencyBRL(janDecTotals.receipts)}
+            </p>
+          </div>
+          <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3">
+            <p className="text-[11px] text-zinc-400">Taxa Recebimento / Faturamento</p>
+            <p className="font-mono tabular-nums text-base font-bold text-white mt-0.5">
+              {formatPercent(janDecTotals.receiptRatePct)}
+            </p>
+          </div>
+          <div className="bg-[#18181B] border border-zinc-800 rounded-lg p-3">
+            <p className="text-[11px] text-zinc-400">Inadimplência Aberta ({comparisonYear})</p>
+            <p className="font-mono tabular-nums text-base font-bold text-red-400 mt-0.5">
+              {formatCurrencyBRL(janDecTotals.delinquency)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-zinc-200">
+            Comparativo Mês a Mês: Faturamento x Recebimentos
+          </p>
+          <div className="inline-flex rounded-lg border border-zinc-800 bg-[#18181B] p-0.5 text-[11px] font-semibold">
+            {(
+              [
+                { id: 'barras', label: 'Barras' },
+                { id: 'linha', label: 'Linha + Área' },
+                { id: 'taxa', label: 'Taxa Receb. (%)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setJanDecChartMode(opt.id)}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  janDecChartMode === opt.id
+                    ? 'bg-amber-400 text-black'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="h-64 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            {janDecChartMode === 'barras' ? (
+              <ComposedChart data={janDecChartSeries} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                <XAxis dataKey="monthShort" tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `R$${(v / 1000).toFixed(0)}k`} />
+                <Tooltip
+                  formatter={(v: unknown, name: unknown) => [formatCurrencyBRL(Number(v ?? 0)), String(name ?? '')]}
+                  contentStyle={TOOLTIP_STYLE}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Bar dataKey="grossRevenue" name="Fat. Bruto" fill="#D4AF37" radius={[4, 4, 0, 0]} maxBarSize={22} />
+                <Bar dataKey="receipts" name="Recebimentos" fill="#10B981" radius={[4, 4, 0, 0]} maxBarSize={22} />
+                <Line type="monotone" dataKey="delinquency" name="Inadimplência" stroke="#DC2626" strokeWidth={2} dot={{ r: 2.5 }} />
+              </ComposedChart>
+            ) : janDecChartMode === 'linha' ? (
+              <ComposedChart data={janDecChartSeries} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                <XAxis dataKey="monthShort" tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `R$${(v / 1000).toFixed(0)}k`} />
+                <Tooltip
+                  formatter={(v: unknown, name: unknown) => [formatCurrencyBRL(Number(v ?? 0)), String(name ?? '')]}
+                  contentStyle={TOOLTIP_STYLE}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Area type="monotone" dataKey="grossRevenue" name="Fat. Bruto" stroke="#D4AF37" fill="#D4AF37" fillOpacity={0.16} strokeWidth={2} />
+                <Area type="monotone" dataKey="receipts" name="Recebimentos" stroke="#10B981" fill="#10B981" fillOpacity={0.18} strokeWidth={2} />
+                <Line type="monotone" dataKey="delinquency" name="Inadimplência" stroke="#DC2626" strokeWidth={2} dot={{ r: 2.5 }} />
+              </ComposedChart>
+            ) : (
+              <BarChart data={janDecChartSeries} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                <XAxis dataKey="monthShort" tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `${v}%`} />
+                <Tooltip
+                  formatter={(v: unknown) => [`${Number(v ?? 0).toFixed(1)}%`, 'Taxa Receb. / Fat.']}
+                  contentStyle={TOOLTIP_STYLE}
+                />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Bar dataKey="receiptRatePct" name="Conversão Receb./Fat. (%)" fill="#F59E0B" radius={[4, 4, 0, 0]} maxBarSize={26} />
+              </BarChart>
+            )}
+          </ResponsiveContainer>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[920px] text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800 bg-[#141418] text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                <th className="py-2.5 px-3">Mês</th>
+                <th className="py-2.5 px-3 text-right">Faturamento Bruto</th>
+                <th className="py-2.5 px-3 text-right">Descontos</th>
+                <th className="py-2.5 px-3 text-right">Recebimentos</th>
+                <th className="py-2.5 px-3 text-right">Inadimplência</th>
+                <th className="py-2.5 px-3 text-right">Ticket Médio</th>
+                <th className="py-2.5 px-3 text-right">Comissão / Meta</th>
+                <th className="py-2.5 px-3 text-right">MoM</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800/70">
+              {janDecBreakdown.map((r) => (
+                <tr key={r.monthIndex} className="hover:bg-zinc-900/50">
+                  <td className="py-2 px-3 font-semibold text-white">{r.monthName}</td>
+                  <td className="py-2 px-3 font-mono text-right text-amber-300">{formatCurrencyBRL(r.grossRevenue)}</td>
+                  <td className="py-2 px-3 font-mono text-right text-zinc-300">{formatCurrencyBRL(r.discounts)}</td>
+                  <td className="py-2 px-3 font-mono text-right text-emerald-400">{formatCurrencyBRL(r.receipts)}</td>
+                  <td className="py-2 px-3 font-mono text-right text-red-400">{formatCurrencyBRL(r.delinquency)}</td>
+                  <td className="py-2 px-3 font-mono text-right text-zinc-200">{formatCurrencyBRL(r.avgTicket)}</td>
+                  <td className="py-2 px-3 font-mono text-right text-zinc-300">
+                    {formatCurrencyBRL(r.commissionEst)} · <span className="text-amber-400">{r.goalPct.toFixed(1)}%</span>
+                  </td>
+                  <td className={`py-2 px-3 font-mono text-right font-semibold ${r.momPct !== null && r.momPct < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                    {r.momPct === null ? '—' : `${r.momPct > 0 ? '+' : ''}${r.momPct.toFixed(1)}%`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
@@ -9,17 +9,19 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   Award,
   BarChart3,
   BellRing,
   Boxes,
   Calculator,
-  CalendarClock,
   CalendarRange,
   Camera,
+  CheckCircle2,
   ClipboardList,
   Cloud,
   Clock3,
+  DollarSign,
   Download,
   FileSignature,
   FileSpreadsheet,
@@ -36,6 +38,7 @@ import {
   RefreshCw,
   ShieldCheck,
   ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
   Users,
   WifiOff,
@@ -57,9 +60,11 @@ import {
   computeSellerPerformance,
   computeStockControlRows,
   computeThreeMonthCashFlowProjection,
+  formatCurrencyBRL,
   todayISO,
 } from './lib/financeEngine';
 import { computeAllClientScores } from './lib/clientScoreEngine';
+import { resolveStructuralSettings } from './lib/structuralFinance';
 import { BoutiqueSecurityDiagnostic, runBoutiqueSecurityDiagnostic } from './lib/auditEngine';
 import {
   computeProductAvailableStock,
@@ -71,6 +76,7 @@ import {
   validateStockAdjustment,
 } from './lib/inventoryEngine';
 import {
+  BoutiqueSaleInput,
   calculateReturnExchangeTotals,
   prepareBoutiqueSale,
 } from './lib/salesEngine';
@@ -102,12 +108,17 @@ import {
   buildLocalSeedState,
   clearSampleModelState,
   createDefaultLocalProfile,
+  getSeedVerificationCounts,
   loadLocalBoutiqueState,
   LocalBoutiqueState,
   makeLocalId,
   normalizeLocalBoutiqueState,
   saveLocalBoutiqueState,
 } from './lib/localBoutiqueStore';
+import {
+  clearLocalAttendanceSample,
+  seedLocalAttendanceSample,
+} from './lib/localAttendanceStore';
 import {
   createWorkspaceStaff,
   deleteWorkspaceStaff,
@@ -139,7 +150,6 @@ import {
   createTransaction,
   adjustProductStock,
   deleteAccount,
-  deleteAppointment,
   deleteClientCascade,
   deleteClientRecord,
   deleteConsignment,
@@ -168,7 +178,6 @@ import {
   revertInstallmentPayment,
   seedSamplePortfolio,
   toggleTransactionPaid,
-  updateAppointmentStatus,
   updateClient,
   updateClientMeasurements,
   updateConsignment,
@@ -216,6 +225,7 @@ import {
   FitPreference,
   GiftCardRecord,
   Installment,
+  InstallmentComputed,
   InstallmentStatus,
   OfflineQueuedAction,
   OperatorSession,
@@ -250,7 +260,6 @@ import { SellersAndRoomsView } from './components/SellersAndRoomsView';
 import { StockControlView } from './components/StockControlView';
 import { AdminGovernanceView } from './components/AdminGovernanceView';
 import { ClientsView } from './components/ClientsView';
-import { AppointmentsView } from './components/AppointmentsView';
 import { CatalogSalesView } from './components/CatalogSalesView';
 import { PromissoryNotesView } from './components/PromissoryNotesView';
 import { AlertsView } from './components/AlertsView';
@@ -272,9 +281,13 @@ import { AuditReviewReminderAlert } from './components/AuditReviewReminderAlert'
 import { ConsignmentView } from './components/ConsignmentView';
 import { PricingView } from './components/PricingView';
 import { EmployeeTimeClock } from './components/EmployeeTimeClock';
-import { TimeClockDashboard } from './components/TimeClockDashboard';
+import { AttendanceWorkspaceView } from './components/AttendanceWorkspaceView';
 import { AiBoutiqueCopilotDrawer } from './components/AiBoutiqueCopilotDrawer';
 import { BackupsMemoryHubView } from './components/BackupsMemoryHubView';
+import { QuickSaleModal } from './components/QuickSaleModal';
+import { QuickReceiptModal, QuickReceiptPayload } from './components/QuickReceiptModal';
+import { SalesReceiptsView } from './components/SalesReceiptsView';
+import { StructuralSettingsView } from './components/StructuralSettingsView';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -283,6 +296,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   overview: 'Visão Geral & Indicadores',
+  sales_receipts: 'Vendas & Recebimentos',
   annual: 'Relatórios Anuais (12 Meses)',
   sellers: 'Vendedoras & Metas (Máx. 5)',
   attendance: 'Ponto & Banco de Horas',
@@ -298,6 +312,7 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   alerts: 'Alertas de Cobrança (30–45d)',
   accounts: 'Despesas, Custos & Contas (DRE)',
   pricing: 'Precificação, Custo-Hora & Margem',
+  structural_settings: 'Custos Estruturais & Metas',
   whatsapp: 'Notificações Automáticas (WhatsApp & E-mail)',
   import: 'Transferir Planilhas Excel',
   reports: 'Relatórios, Auditoria & Exportação',
@@ -388,6 +403,9 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [sellerFilter, setSellerFilter] = useState<string>(ALL_SELLERS_FILTER);
   const [isNewNoteModalOpen, setIsNewNoteModalOpen] = useState(false);
+  const [isQuickSaleModalOpen, setIsQuickSaleModalOpen] = useState(false);
+  const [isQuickReceiptModalOpen, setIsQuickReceiptModalOpen] = useState(false);
+  const [masterPreviewRole, setMasterPreviewRole] = useState<UserRoleMode | null>(null);
   const [prefillNoteClient, setPrefillNoteClient] = useState<BoutiqueClient | null>(null);
   const [prefillConsignmentClient, setPrefillConsignmentClient] = useState<BoutiqueClient | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -415,7 +433,7 @@ function AppContent() {
   );
   const isMasterSession = Boolean(isAuthenticated && operatorSession?.isMaster);
   const activeRole: UserRoleMode = isMasterSession
-    ? profile?.activeRole || 'dono_gestor'
+    ? masterPreviewRole || 'dono_gestor'
     : operatorSession?.role || 'vendedora';
   const themeMode: ThemeVariant = profile?.themeMode || 'obsidian_rubi_ouro';
   const capabilities = useMemo(
@@ -442,7 +460,70 @@ function AppContent() {
     setLastRollbackMeta(getLastRollbackSnapshotMeta(backupScopeId));
   }, [backupScopeId]);
 
+  const latestLocalDbRef = useRef<LocalBoutiqueState | null>(null);
+  const localMutationVersionRef = useRef(0);
+  const seedingRef = useRef(false);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+
+  const [toasts, setToasts] = useState<
+    Array<{ id: string; key: string; type: 'success' | 'error' | 'warn'; message: string }>
+  >([]);
+  const showToast = (
+    type: 'success' | 'error' | 'warn',
+    message: string,
+    dedupeKey?: string
+  ) => {
+    const key = dedupeKey || `${type}::${message}`;
+    const existingTimer = toastTimersRef.current.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => {
+      const filtered = prev.filter((t) => t.key !== key);
+      return [...filtered.slice(-2), { id, key, type, message }];
+    });
+    const timerId = window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+      toastTimersRef.current.delete(key);
+    }, 4500);
+    toastTimersRef.current.set(key, timerId);
+  };
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      timers.clear();
+    };
+  }, []);
+
+  const auditReviewedStorageKey = `tf_last_audit_reviewed_at::${backupScopeId}`;
+  const [localLastAuditReviewedAt, setLocalLastAuditReviewedAt] = useState<string>(() => {
+    try {
+      return localStorage.getItem(`tf_last_audit_reviewed_at::${backupScopeId}`) || '';
+    } catch {
+      return '';
+    }
+  });
+  useEffect(() => {
+    try {
+      setLocalLastAuditReviewedAt(localStorage.getItem(auditReviewedStorageKey) || '');
+    } catch {
+      setLocalLastAuditReviewedAt('');
+    }
+  }, [auditReviewedStorageKey]);
+
+  const effectiveLastAuditConsultedAt = useMemo(() => {
+    const remote = profile?.lastAuditConsultedAt || '';
+    const local = localLastAuditReviewedAt || '';
+    if (!remote) return local || undefined;
+    if (!local) return remote;
+    return Date.parse(local) >= Date.parse(remote) ? local : remote;
+  }, [profile?.lastAuditConsultedAt, localLastAuditReviewedAt]);
+
   const hydrateFromBoutiqueState = (loaded: LocalBoutiqueState) => {
+    latestLocalDbRef.current = loaded;
     setProfile(loaded.profile);
     setAccounts(loaded.accounts);
     setProducts(loaded.products);
@@ -512,22 +593,33 @@ function AppContent() {
     promoCampaigns,
   });
 
-  // Persist local/workspace state cleanly across all modules
+  // Persist local/workspace state atomically using latestLocalDbRef to avoid stale React closure overwrites
   const updateLocalDb = (updater: (prev: LocalBoutiqueState) => LocalBoutiqueState) => {
+    const scopeUid = activeUid || 'workspace_boutique';
     const base =
-      products.length > 0 || clients.length > 0 || accounts.length > 0 || notes.length > 0 || auditLogs.length > 0
-        ? buildCurrentBoutiqueState()
-        : loadLocalBoutiqueState(activeUid || 'workspace_boutique', operatorEmail, operatorDisplayName);
+      latestLocalDbRef.current ||
+      loadLocalBoutiqueState(scopeUid, operatorEmail, operatorDisplayName);
     const next = normalizeLocalBoutiqueState(
       updater(base),
-      activeUid || 'workspace_boutique',
+      scopeUid,
       operatorEmail,
       operatorDisplayName
     );
-    saveLocalBoutiqueState(next);
+    localMutationVersionRef.current += 1;
+    latestLocalDbRef.current = next;
+    const savedOk = saveLocalBoutiqueState(next);
+    if (!savedOk) {
+      showToast(
+        'error',
+        'Armazenamento local cheio! Faça backup e compacte a memória antes de continuar.',
+        'storage-quota'
+      );
+    }
     hydrateFromBoutiqueState(next);
     if (operatorSession?.authMode === 'workspace_local' && isOnline) {
+      const mutationAtStart = localMutationVersionRef.current;
       void saveWorkspaceStateRemote(next as unknown as Record<string, unknown>).catch(() => {
+        if (localMutationVersionRef.current !== mutationAtStart) return;
         const nextQueue = enqueueOfflineAction({
           actionType: 'SYNC_WORKSPACE_STATE',
           entity: 'workspaceState',
@@ -662,13 +754,19 @@ function AppContent() {
         setAuthError(null);
         setUser(firebaseUser);
         setOperatorSession(operator);
+        setMasterPreviewRole(null);
         try {
           const p = await ensureUserProfile(
             firebaseUser.uid,
             firebaseUser.email || '',
             firebaseUser.displayName || ''
           );
-          setProfile(p);
+          if (operator.isMaster && p.activeRole && p.activeRole !== 'dono_gestor') {
+            setProfile({ ...p, activeRole: 'dono_gestor' });
+            void updateUserSettings(firebaseUser.uid, { activeRole: 'dono_gestor' }).catch(() => {});
+          } else {
+            setProfile(p);
+          }
           await recordAuditLog(firebaseUser.uid, {
             actorName: access.actorName,
             actorEmail: access.actorEmail,
@@ -734,20 +832,34 @@ function AppContent() {
       operatorSession.displayName
     );
     hydrateFromBoutiqueState(localSeededFallback);
+    const versionBeforeFetch = localMutationVersionRef.current;
 
     void (async () => {
       try {
         const remote = await fetchWorkspaceState();
         if (cancelled) return;
-        if (remote) {
+        // Never let a stale initial remote snapshot overwrite newer local mutations (e.g., immediate seed)
+        if (remote && localMutationVersionRef.current === versionBeforeFetch) {
           const normalized = normalizeLocalBoutiqueState(
             remote as Partial<LocalBoutiqueState>,
             'workspace_boutique',
             operatorSession.email,
             operatorSession.displayName
           );
-          saveLocalBoutiqueState(normalized);
-          hydrateFromBoutiqueState(normalized);
+          const localHasData =
+            localSeededFallback.clients.length > 0 ||
+            localSeededFallback.products.length > 0 ||
+            localSeededFallback.notes.length > 0 ||
+            localSeededFallback.saleRecords.length > 0;
+          const remoteHasData =
+            normalized.clients.length > 0 ||
+            normalized.products.length > 0 ||
+            normalized.notes.length > 0 ||
+            normalized.saleRecords.length > 0;
+          if (remoteHasData || !localHasData) {
+            saveLocalBoutiqueState(normalized);
+            hydrateFromBoutiqueState(normalized);
+          }
         }
         if (operatorSession.isMaster) {
           const [staff, sessions] = await Promise.all([
@@ -950,6 +1062,7 @@ function AppContent() {
   const monthlyRevenueGoal = profile?.monthlyRevenueGoal ?? 45000;
   const storeMonthlyHours = profile?.storeMonthlyHours ?? 176;
   const businessName = profile?.businessName ?? 'Toque Final Boutique';
+  const structuralSettings = useMemo(() => resolveStructuralSettings(profile), [profile]);
 
   const sellersList = useMemo(
     () => resolveUniqueSellersList({ sellers, appointments, notes, transactions }),
@@ -1230,10 +1343,10 @@ function AppContent() {
     () =>
       evaluateAuditReviewStatus(
         auditLogs,
-        profile?.lastAuditConsultedAt,
+        effectiveLastAuditConsultedAt,
         profile?.autoBackupReminderDays ?? 7
       ),
-    [auditLogs, profile?.lastAuditConsultedAt, profile?.autoBackupReminderDays]
+    [auditLogs, effectiveLastAuditConsultedAt, profile?.autoBackupReminderDays]
   );
 
   // Recompute Security Health Diagnostic asynchronously whenever key datasets update
@@ -1338,6 +1451,7 @@ function AppContent() {
   const handleWorkspaceAuthenticated = async (payload: WorkspaceAuthSuccessPayload) => {
     setAuthError(null);
     setClockOnlyAccess(null);
+    setMasterPreviewRole(null);
     setOperatorSession({
       email: payload.user.email,
       displayName: payload.user.name,
@@ -1369,6 +1483,9 @@ function AppContent() {
       );
       const nextState: LocalBoutiqueState = {
         ...baseState,
+        profile: payload.user.isMaster
+          ? { ...baseState.profile, activeRole: 'dono_gestor' }
+          : baseState.profile,
         auditLogs: [loginAudit, ...baseState.auditLogs].slice(0, 400),
       };
       saveLocalBoutiqueState(nextState);
@@ -1425,6 +1542,7 @@ function AppContent() {
         await logoutWorkspaceAccount();
       }
       setOperatorSession(null);
+      setMasterPreviewRole(null);
       setWorkspaceSessions([]);
       setPinLocked(false);
       setAuthError(null);
@@ -1466,6 +1584,17 @@ function AppContent() {
       delete safePatch.email;
       delete safePatch.uid;
     }
+    if (safePatch.lastAuditConsultedAt) {
+      setLocalLastAuditReviewedAt(safePatch.lastAuditConsultedAt);
+      try {
+        localStorage.setItem(auditReviewedStorageKey, safePatch.lastAuditConsultedAt);
+      } catch {
+        // ignore storage quota errors
+      }
+      setProfile((prev) =>
+        prev ? { ...prev, lastAuditConsultedAt: safePatch.lastAuditConsultedAt } : prev
+      );
+    }
     if (user) {
       await updateUserSettings(user.uid, safePatch);
     } else {
@@ -1476,6 +1605,36 @@ function AppContent() {
     }
   };
 
+  const handleMarkAuditReviewed = async () => {
+    try {
+      await logAudit({
+        action: 'AUDITORIA_REVISADA',
+        actionType: 'APROVACAO',
+        entity: 'auditoria',
+        summary: 'Revisão periódica de auditoria e segurança confirmada pelo painel rápido.',
+        status: 'sucesso',
+      });
+    } catch {
+      // proceed to hide banner locally even if remote audit write fails
+    }
+    const reviewedAt = new Date(Date.now() + 1000).toISOString();
+    setLocalLastAuditReviewedAt(reviewedAt);
+    try {
+      localStorage.setItem(auditReviewedStorageKey, reviewedAt);
+    } catch {
+      // ignore storage errors
+    }
+    setProfile((prev) =>
+      prev ? { ...prev, lastAuditConsultedAt: reviewedAt } : prev
+    );
+    try {
+      await persistProfilePatch({ lastAuditConsultedAt: reviewedAt });
+      showToast('success', 'Auditoria marcada como revisada agora.');
+    } catch {
+      showToast('warn', 'Revisão salva localmente. Sincronize quando estiver online.');
+    }
+  };
+
   const handleRoleSwitch = (nextRole: UserRoleMode) => {
     if (!isAuthenticated || !isMasterSession || nextRole === activeRole) return;
     if (nextRole === 'dono_gestor' && profile?.pinEnabled && profile?.pinCodeHash) {
@@ -1483,14 +1642,71 @@ function AppContent() {
       setPinLocked(true);
       return;
     }
-    void persistProfilePatch({ activeRole: nextRole });
+    setMasterPreviewRole(nextRole === 'dono_gestor' ? null : nextRole);
     void logAudit({
       action: 'TROCA_PERFIL',
       actionType: 'ATUALIZADO',
       entity: 'seguranca',
       targetLabel: nextRole,
-      summary: `Perfil alternado para "${nextRole}".`,
+      summary: `Visão do perfil Mestre alternada temporariamente para "${nextRole}".`,
       status: 'sucesso',
+    });
+  };
+
+  const safeNavigateTab = (tab: ActiveTab) => {
+    if (!isTabAllowedForRole(tab, activeRole)) {
+      showToast('warn', 'Acesso restrito: seu perfil não tem permissão para abrir esta aba.', 'rbac-blocked');
+      if (!isMasterSession) {
+        void logAudit({
+          action: 'ACESSO_ABA_BLOQUEADO',
+          actionType: 'ATUALIZADO',
+          entity: 'seguranca',
+          targetLabel: tab,
+          summary: `Tentativa bloqueada de acessar a aba "${tab}" pelo perfil ${getRoleDisplayLabel(activeRole)}.`,
+          status: 'bloqueado',
+        });
+      }
+      return;
+    }
+    setActiveTab(tab);
+  };
+
+  const handleCreateProduct = async (input: Omit<BoutiqueProduct, 'id' | 'ownerId'>) => {
+    if (!capabilities.canManageCatalog) {
+      showToast('warn', 'Apenas gerência ou conta Mestre podem cadastrar novas peças.', 'rbac-product-blocked');
+      throw new Error('Permissão insuficiente para cadastrar peças.');
+    }
+    const prodId = user ? await createProduct(user.uid, input) : makeLocalId('prd');
+    if (!user) {
+      const createdProd: BoutiqueProduct = { id: prodId, ownerId: activeUid, ...input };
+      const mov =
+        input.stockQty > 0
+          ? [
+              createStockMovementEntry({
+                ownerId: activeUid,
+                product: createdProd,
+                movementType: 'compra',
+                quantityDelta: input.stockQty,
+                balanceBefore: 0,
+                balanceAfter: input.stockQty,
+                operatorName: operatorDisplayName,
+                operatorEmail,
+                reason: 'Cadastro inicial de peça no estoque/catálogo',
+              }),
+            ]
+          : [];
+      updateLocalDb((prev) => ({
+        ...prev,
+        products: [createdProd, ...prev.products],
+        stockMovements: [...mov, ...prev.stockMovements],
+      }));
+    }
+    await logAudit({
+      action: 'CADASTRAR_PECA',
+      actionType: 'CRIADO',
+      entity: 'products',
+      targetLabel: `${input.name} (${input.sku})`,
+      summary: `Peça "${input.name}" (${input.sku}) cadastrada com estoque ${input.stockQty}.`,
     });
   };
 
@@ -1745,7 +1961,12 @@ function AppContent() {
   };
 
   const handleSyncOfflineQueue = async () => {
-    if (!isOnline || syncingOffline) return;
+    if (!isOnline || syncingOffline) {
+      if (!isOnline) {
+        showToast('warn', 'Sem conexão. A fila offline será mantida com segurança.');
+      }
+      return;
+    }
     setSyncingOffline(true);
     try {
       if (operatorSession?.authMode === 'workspace_local') {
@@ -1753,6 +1974,7 @@ function AppContent() {
           buildCurrentBoutiqueState() as unknown as Record<string, unknown>
         );
       }
+      const syncedCount = offlineQueue.length;
       saveOfflineQueue([]);
       setOfflineQueue([]);
       await logAudit({
@@ -1761,6 +1983,17 @@ function AppContent() {
         entity: 'sistema',
         summary: 'Ações armazenadas offline sincronizadas com sucesso.',
       });
+      showToast(
+        'success',
+        syncedCount > 0
+          ? `${syncedCount} ação(ões) da fila offline sincronizada(s)!`
+          : 'Fila offline já estava sincronizada.'
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        `Erro ao sincronizar fila offline: ${err instanceof Error ? err.message : 'tente novamente.'}`
+      );
     } finally {
       setSyncingOffline(false);
     }
@@ -2727,27 +2960,129 @@ function AppContent() {
     }
   };
 
-  const handleSeedSampleFromHub = async () => {
+  const handleSeedSampleFromHub = async (): Promise<boolean> => {
+    if (!isMasterSession || !capabilities.canSeedModelData) {
+      showToast('error', 'Somente a Conta Mestre pode gerar dados modelo.', 'seed-boutique');
+      return false;
+    }
+    if (seedingRef.current) {
+      return false;
+    }
+    seedingRef.current = true;
     setSeeding(true);
     try {
+      const scopeUid = activeUid || 'workspace_boutique';
+      // Ensure Master immediately sees all seeded data without stale seller filter hiding KPIs
+      setSellerFilter(ALL_SELLERS_FILTER);
+
       if (user) {
-        await seedSamplePortfolio(user.uid);
-      } else {
-        updateLocalDb((prev) => buildLocalSeedState(prev, activeUid));
+        const cloudResult = await seedSamplePortfolio(user.uid);
+        await seedLocalAttendanceSample(user.uid);
+        if (
+          cloudResult.clients === 0 ||
+          cloudResult.products === 0 ||
+          cloudResult.notes === 0 ||
+          cloudResult.transactions === 0
+        ) {
+          throw new Error(
+            'A base em nuvem retornou contadores zerados após o carregamento dos dados modelo.'
+          );
+        }
+        showToast(
+          'success',
+          `Dados modelo carregados: ${cloudResult.clients} clientes, ${cloudResult.products} peças, ${cloudResult.notes} notas e ${cloudResult.transactions} lançamentos.`,
+          'seed-boutique'
+        );
+        return true;
       }
-      await logAudit({
+
+      // Local / Workspace mode: build seed + audit entry in ONE atomic transition
+      const baseState =
+        latestLocalDbRef.current ||
+        loadLocalBoutiqueState(scopeUid, operatorEmail, operatorDisplayName);
+      const seededState = buildLocalSeedState(baseState, scopeUid);
+      const countsBeforeAudit = getSeedVerificationCounts(seededState);
+      const auditEntry = buildLocalAuditEntry(scopeUid, {
+        actorName: operatorDisplayName,
+        actorEmail: operatorEmail,
+        actorRole: activeRole,
         action: 'POPULAR_BASE_MODELO',
         actionType: 'CRIADO',
         entity: 'sistema',
-        summary: 'Dados modelo da boutique gerados pelo Hub de Backups & Memória.',
+        summary: `Dados modelo completos gerados: ${countsBeforeAudit.clients} clientes, ${countsBeforeAudit.products} SKUs (${countsBeforeAudit.stockUnits} un.), ${countsBeforeAudit.notes} notas, ${countsBeforeAudit.saleRecords} vendas, ${countsBeforeAudit.receipts} recebimentos.`,
       });
+      const finalState = normalizeLocalBoutiqueState(
+        {
+          ...seededState,
+          auditLogs: [auditEntry, ...seededState.auditLogs].slice(0, 400),
+        },
+        scopeUid,
+        operatorEmail,
+        operatorDisplayName
+      );
+
+      localMutationVersionRef.current += 1;
+      latestLocalDbRef.current = finalState;
+      const savedOk = saveLocalBoutiqueState(finalState);
+      if (!savedOk) {
+        throw new Error(
+          'Armazenamento local cheio! Não foi possível persistir os dados modelo. Limpe snapshots antigos no Hub de Backups.'
+        );
+      }
+
+      // Update React UI synchronously so OverviewDashboard / SalesReceiptsView never stay at R$ 0,00
+      hydrateFromBoutiqueState(finalState);
+      await seedLocalAttendanceSample(scopeUid);
+
+      if (operatorSession?.authMode === 'workspace_local' && isOnline) {
+        await saveWorkspaceStateRemote(finalState as unknown as Record<string, unknown>).catch(() => {
+          const nextQueue = enqueueOfflineAction({
+            actionType: 'SYNC_WORKSPACE_STATE',
+            entity: 'workspaceState',
+            summary: 'Base modelo gerada localmente; sincronizar quando online.',
+            payload: { timestamp: new Date().toISOString() },
+          });
+          setOfflineQueue(nextQueue);
+        });
+      }
+
+      const counts = getSeedVerificationCounts(finalState);
+      if (
+        counts.clients <= 0 ||
+        counts.products <= 0 ||
+        counts.stockUnits <= 0 ||
+        counts.notes <= 0 ||
+        counts.saleRecords <= 0 ||
+        counts.receipts <= 0 ||
+        counts.auditLogs <= 0
+      ) {
+        throw new Error(
+          `Verificação pós-seed falhou (clientes: ${counts.clients}, peças: ${counts.stockUnits}, notas: ${counts.notes}, vendas: ${counts.saleRecords}, recebimentos: ${counts.receipts}).`
+        );
+      }
+
+      showToast(
+        'success',
+        `Dados modelo prontos: ${counts.clients} clientes, ${counts.stockUnits} peças, ${counts.notes} notas, ${counts.saleRecords} vendas e ${counts.receipts} recebimentos.`,
+        'seed-boutique'
+      );
+      return true;
+    } catch (err) {
+      showToast(
+        'error',
+        `Não foi possível gerar os dados modelo: ${err instanceof Error ? err.message : 'erro inesperado.'}`,
+        'seed-boutique'
+      );
+      throw err;
     } finally {
+      seedingRef.current = false;
       setSeeding(false);
     }
   };
 
   const handleClearSampleModel = async (): Promise<number> => {
-    if (!capabilities.canResetModelData) {
+    if (!isMasterSession || !capabilities.canResetModelData) {
+      showToast('error', 'Somente a Conta Mestre pode limpar os dados modelo.');
       throw new Error('Somente o proprietário pode limpar os dados modelo.');
     }
     const currentSnapshot = buildCurrentBoutiqueState();
@@ -2783,12 +3118,16 @@ function AppContent() {
         ),
         auditLogs: [auditEntry, ...nextState.auditLogs].slice(0, 400),
       };
+      localMutationVersionRef.current += 1;
+      latestLocalDbRef.current = finalState;
       saveLocalBoutiqueState(finalState);
       hydrateFromBoutiqueState(finalState);
       if (operatorSession?.authMode === 'workspace_local') {
         await saveWorkspaceStateRemote(finalState as unknown as Record<string, unknown>);
       }
     }
+    const attendanceRemoved = clearLocalAttendanceSample();
+    removedCount += attendanceRemoved;
     if (user) {
       await logAudit({
         action: 'ZERAR_DADOS_MODELO',
@@ -2802,7 +3141,8 @@ function AppContent() {
   };
 
   const handleResetAllSandbox = async (): Promise<void> => {
-    if (!capabilities.canResetModelData) {
+    if (!isMasterSession || !capabilities.canResetModelData) {
+      showToast('error', 'Somente a Conta Mestre pode zerar a base completa de testes.');
       throw new Error('Somente o proprietário pode zerar a base completa de testes.');
     }
     const currentSnapshot = buildCurrentBoutiqueState();
@@ -2840,6 +3180,8 @@ function AppContent() {
       ...blank,
       auditLogs: [auditEntry, ...blank.auditLogs].slice(0, 400),
     };
+    localMutationVersionRef.current += 1;
+    latestLocalDbRef.current = finalState;
     saveLocalBoutiqueState(finalState);
     hydrateFromBoutiqueState(finalState);
     if (operatorSession?.authMode === 'workspace_local') {
@@ -2883,6 +3225,7 @@ function AppContent() {
       title: 'Painel Executivo',
       items: [
         { id: 'overview', label: 'Visão Geral', icon: <LayoutDashboard className="w-4 h-4" /> },
+        { id: 'sales_receipts', label: 'Vendas & Recebimentos', icon: <DollarSign className="w-4 h-4" /> },
         { id: 'annual', label: 'Relatórios Anuais', icon: <CalendarRange className="w-4 h-4" /> },
       ],
     },
@@ -2890,7 +3233,6 @@ function AppContent() {
       title: 'Clientes & Atendimento',
       items: [
         { id: 'clients', label: 'Registro Geral Clientes', icon: <Users className="w-4 h-4" /> },
-        { id: 'appointments', label: 'Atendimentos VIP', icon: <CalendarClock className="w-4 h-4" /> },
         {
           id: 'lookbook',
           label: 'Lookbook & Mídia',
@@ -2955,6 +3297,7 @@ function AppContent() {
           icon: <Award className="w-4 h-4" />,
         },
         { id: 'attendance', label: 'Ponto & Banco de Horas', icon: <Clock3 className="w-4 h-4" /> },
+        { id: 'structural_settings', label: 'Custos & Metas', icon: <SlidersHorizontal className="w-4 h-4" /> },
         { id: 'backup_vault', label: 'Backups, Memória & Dados', icon: <HardDrive className="w-4 h-4" /> },
         { id: 'governance', label: 'Mestre, Cofre & Auditoria', icon: <ShieldCheck className="w-4 h-4" /> },
       ],
@@ -3022,6 +3365,479 @@ function AppContent() {
     }));
   };
 
+  const handleRecordBoutiqueSale = async (input: BoutiqueSaleInput) => {
+    const prepared = prepareBoutiqueSale(input, activeUid);
+    const saleCode = `VND-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${String(saleRecords.length + 1).padStart(3, '0')}`;
+    if (user) {
+      await recordBoutiqueSale(user.uid, input);
+    } else {
+      const today = todayISO();
+      const nowIso = new Date().toISOString();
+      const finalTotal = prepared.finalTotal;
+      const summaryText = prepared.summaryText;
+      updateLocalDb((prev) => {
+        const newMovs: StockMovementEntry[] = [];
+        const updatedProducts = prev.products.map((p) => {
+          const sold = prepared.items.find((i) => i.product.id === p.id);
+          if (!sold) return p;
+          const afterQty = Math.max(0, p.stockQty - sold.quantity);
+          newMovs.push(
+            createStockMovementEntry({
+              ownerId: activeUid,
+              product: p,
+              movementType: 'venda',
+              quantityDelta: -sold.quantity,
+              balanceBefore: p.stockQty,
+              balanceAfter: afterQty,
+              operatorName: operatorDisplayName,
+              operatorEmail,
+              reason: `Venda PDV ${saleCode} (${input.clientName})`,
+              relatedRef: saleCode,
+            })
+          );
+          return { ...p, stockQty: afterQty };
+        });
+
+        const openShift = prev.cashShifts.find((s) => s.status === 'aberto');
+        const saleRecord: SaleTransactionRecord = {
+          id: makeLocalId('vnd'),
+          ownerId: activeUid,
+          saleCode,
+          saleDate: today,
+          createdAt: nowIso,
+          clientId: input.clientId || '',
+          clientName: input.clientName,
+          clientDocument: input.clientDocument,
+          clientPhone: input.clientPhone,
+          sellerName: input.sellerName || operatorDisplayName,
+          paymentMethod: input.paymentMethod,
+          accountId: input.accountId,
+          shiftId: openShift?.id,
+          items: prepared.items.map((it) => ({
+            productId: it.product.id,
+            sku: it.product.sku,
+            name: it.product.name,
+            brand: it.product.brand || 'Boutique',
+            size: it.product.size,
+            color: it.product.color,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+            unitCost: it.product.avgCostPrice ?? it.product.costPrice ?? 0,
+          })),
+          subtotalBRL: prepared.subtotal,
+          discountBRL: prepared.discount,
+          storeCreditUsedBRL: prepared.storeCreditUsedBRL,
+          giftCardUsedBRL: prepared.giftCardUsedBRL,
+          finalTotalBRL: prepared.finalTotal,
+          estimatedCostBRL: prepared.estimatedCostBRL,
+          estimatedFeesAndCommissionBRL: prepared.estimatedFeesAndCommissionBRL,
+          estimatedNetProfitBRL: prepared.estimatedNetProfitBRL,
+          status: 'concluida',
+          notes: input.notes,
+        };
+
+        const nextCredits =
+          prepared.storeCreditUsedBRL > 0
+            ? [
+                {
+                  id: makeLocalId('crd'),
+                  ownerId: activeUid,
+                  clientId: input.clientId || '',
+                  clientName: input.clientName,
+                  type: 'debito' as const,
+                  amountBRL: prepared.storeCreditUsedBRL,
+                  originRef: saleCode,
+                  notes: `Uso em venda PDV ${saleCode}`,
+                  createdAt: nowIso,
+                },
+                ...prev.storeCredits,
+              ]
+            : prev.storeCredits;
+
+        const nextShifts = openShift
+          ? prev.cashShifts.map((s) => {
+              if (s.id !== openShift.id) return s;
+              const cashDelta = input.paymentMethod === 'avista' ? finalTotal : 0;
+              const pixDelta = input.paymentMethod === 'pix' ? finalTotal : 0;
+              const debitDelta = input.paymentMethod === 'cartao_debito' ? finalTotal : 0;
+              const creditDelta = input.paymentMethod === 'cartao' ? finalTotal : 0;
+              return {
+                ...s,
+                expectedCashBRL: Number((s.expectedCashBRL + cashDelta).toFixed(2)),
+                expectedPixBRL: Number((s.expectedPixBRL + pixDelta).toFixed(2)),
+                expectedDebitBRL: Number((s.expectedDebitBRL + debitDelta).toFixed(2)),
+                expectedCreditBRL: Number((s.expectedCreditBRL + creditDelta).toFixed(2)),
+              };
+            })
+          : prev.cashShifts;
+
+        const pts = Math.floor(prepared.subtotal / 10);
+        const updatedClients = prev.clients.map((c) =>
+          (input.clientId && c.id === input.clientId) ||
+          c.name.trim().toLowerCase() === input.clientName.trim().toLowerCase()
+            ? { ...c, loyaltyPoints: (c.loyaltyPoints || 0) + pts }
+            : c
+        );
+
+        if (input.paymentMethod === 'promissoria') {
+          const noteId = makeLocalId('not');
+          const count = Math.max(1, input.installmentsCount);
+          const per = Number((finalTotal / count).toFixed(2));
+          const newNote: PromissoryNote = {
+            id: noteId,
+            ownerId: activeUid,
+            clientName: input.clientName,
+            clientDocument: input.clientDocument,
+            clientPhone: input.clientPhone,
+            openingDate: today,
+            firstDueDate: input.firstDueDate || addMonthsISO(today, 1),
+            totalAmount: finalTotal,
+            installmentsCount: count,
+            interestRateMonthly: input.interestRateMonthly,
+            accountId: input.accountId,
+            sellerName: input.sellerName,
+            roomLabel: input.roomLabel || 'Balcão Principal',
+            status: 'ativa',
+            source: 'manual',
+            notes: [
+              summaryText,
+              prepared.discount > 0 ? `Desconto: R$ ${prepared.discount.toFixed(2)}` : '',
+              input.notes,
+            ].filter(Boolean).join(' · '),
+          };
+          const newInsts: Installment[] = Array.from({ length: count }, (_, i) => ({
+            id: makeLocalId('ins'),
+            ownerId: activeUid,
+            noteId,
+            clientName: input.clientName,
+            openingDate: today,
+            installmentNumber: i + 1,
+            totalInstallments: count,
+            amount: i === count - 1 ? Number((finalTotal - per * (count - 1)).toFixed(2)) : per,
+            paidAmount: 0,
+            dueDate: addMonthsISO(newNote.firstDueDate, i),
+            paidDate: '',
+            status: 'pendente',
+            notes: '',
+          }));
+          return {
+            ...prev,
+            products: updatedProducts,
+            clients: updatedClients,
+            stockMovements: [...newMovs, ...prev.stockMovements],
+            saleRecords: [saleRecord, ...prev.saleRecords],
+            storeCredits: nextCredits,
+            cashShifts: nextShifts,
+            notes: [newNote, ...prev.notes],
+            installments: [...prev.installments, ...newInsts],
+          };
+        }
+
+        const newTx: FinancialTransaction = {
+          id: makeLocalId('trx'),
+          ownerId: activeUid,
+          type: 'receita',
+          costType: 'variavel',
+          category:
+            input.paymentMethod === 'cartao' || input.paymentMethod === 'cartao_debito'
+              ? 'Venda Cartão Boutique'
+              : input.paymentMethod === 'pix'
+                ? 'Venda Pix Boutique'
+                : 'Venda à Vista Boutique',
+          description: `Venda ${saleCode}: ${summaryText}; subtotal R$ ${prepared.subtotal.toFixed(2)}; desconto R$ ${prepared.discount.toFixed(2)}`,
+          counterparty: input.clientName,
+          sellerName: input.sellerName,
+          accountId: input.accountId,
+          noteId: '',
+          installmentId: '',
+          amount: finalTotal,
+          dueDate: today,
+          paidDate: today,
+          status: 'pago',
+        };
+        return {
+          ...prev,
+          products: updatedProducts,
+          clients: updatedClients,
+          stockMovements: [...newMovs, ...prev.stockMovements],
+          saleRecords: [saleRecord, ...prev.saleRecords],
+          storeCredits: nextCredits,
+          cashShifts: nextShifts,
+          transactions: [newTx, ...prev.transactions],
+        };
+      });
+    }
+    await logAudit({
+      action: 'VENDA_PDV',
+      actionType: 'CRIADO',
+      entity: 'sales',
+      targetLabel: `${saleCode} · ${input.clientName}`,
+      summary: `Venda PDV ${saleCode} (${input.paymentMethod}) para ${input.clientName}: subtotal R$ ${prepared.subtotal.toFixed(2)}, desconto R$ ${prepared.discount.toFixed(2)}, líquido R$ ${prepared.finalTotal.toFixed(2)}.`,
+      details: prepared.summaryText,
+    });
+    showToast(
+      'success',
+      `Venda ${saleCode} registrada (${formatCurrencyBRL(prepared.finalTotal)})!`
+    );
+  };
+
+  const handleRevertInstallmentEntry = async (inst: Installment) => {
+    if (user) {
+      await revertInstallmentPayment(inst);
+    } else {
+      updateLocalDb((prev) => ({
+        ...prev,
+        installments: prev.installments.map((item) =>
+          item.id === inst.id ? { ...item, paidAmount: 0, paidDate: '', status: 'pendente' } : item
+        ),
+        notes: prev.notes.map((n) =>
+          n.id === inst.noteId ? { ...n, status: 'ativa' } : n
+        ),
+      }));
+    }
+    await logAudit({
+      action: 'ESTORNO_PARCELA',
+      actionType: 'ESTORNO',
+      entity: 'installments',
+      entityId: inst.id,
+      targetLabel: inst.clientName,
+      summary: `Pagamento da parcela ${inst.installmentNumber}/${inst.totalInstallments} de ${inst.clientName} estornado.`,
+      status: 'alerta',
+    });
+    showToast(
+      'warn',
+      `Estorno auditado concluído: parcela ${inst.installmentNumber}/${inst.totalInstallments} de ${inst.clientName}.`
+    );
+  };
+
+  const handleSubmitQuickReceipt = async (payload: QuickReceiptPayload) => {
+    const netReceived = Number(
+      Math.max(0, payload.amountReceived + payload.interestOrPenalty - payload.discount).toFixed(2)
+    );
+    const methodLabel =
+      payload.paymentMethod === 'pix'
+        ? 'PIX'
+        : payload.paymentMethod === 'cartao_debito'
+          ? 'Cartão Débito'
+          : payload.paymentMethod === 'cartao'
+            ? 'Cartão Crédito'
+            : payload.paymentMethod === 'credito_loja'
+              ? 'Crédito Loja'
+              : payload.paymentMethod === 'gift_card'
+                ? 'Gift Card'
+                : 'Dinheiro';
+    const metaSuffix = [
+      payload.interestOrPenalty > 0 ? `Juros/Multa: R$ ${payload.interestOrPenalty.toFixed(2)}` : '',
+      payload.discount > 0 ? `Desconto: R$ ${payload.discount.toFixed(2)}` : '',
+      payload.receiptRef ? `Comp.: ${payload.receiptRef}` : '',
+      payload.notes,
+    ].filter(Boolean).join(' · ');
+
+    if (payload.mode === 'parcela' && payload.installment) {
+      const inst = payload.installment;
+      const allNoteInsts = installments.filter((i) => i.noteId === inst.noteId);
+      const totalPaidPrincipal = Number(
+        Math.min(inst.amount, Math.max(0, inst.paidAmount + payload.amountReceived)).toFixed(2)
+      );
+      if (user) {
+        await recordInstallmentPayment(user.uid, inst, allNoteInsts, {
+          paidAmount: totalPaidPrincipal,
+          paidDate: payload.paidDate,
+          accountId: payload.accountId,
+          createCashTransaction: Boolean(payload.accountId),
+        });
+      } else {
+        const isFull = totalPaidPrincipal >= inst.amount - 0.01;
+        const newStatus: InstallmentStatus = isFull
+          ? 'pago'
+          : totalPaidPrincipal > 0
+            ? 'parcial'
+            : 'pendente';
+        updateLocalDb((prev) => {
+          const updatedInsts = prev.installments.map((item) =>
+            item.id === inst.id
+              ? {
+                  ...item,
+                  paidAmount: totalPaidPrincipal,
+                  paidDate: payload.paidDate,
+                  status: newStatus,
+                  notes: metaSuffix || item.notes,
+                }
+              : item
+          );
+          const allPaidAfter = allNoteInsts.every((item) =>
+            item.id === inst.id ? newStatus === 'pago' : item.status === 'pago'
+          );
+          const updatedNotes = prev.notes.map((n) =>
+            n.id === inst.noteId
+              ? { ...n, status: allPaidAfter ? ('quitada' as const) : ('ativa' as const) }
+              : n
+          );
+          const newTx: FinancialTransaction = {
+            id: makeLocalId('trx'),
+            ownerId: activeUid,
+            type: 'receita',
+            costType: 'financeiro',
+            category: `Recebimento de Promissória (${methodLabel})`,
+            description: `Parcela ${inst.installmentNumber}/${inst.totalInstallments} - ${inst.clientName}${metaSuffix ? ` · ${metaSuffix}` : ''}`,
+            counterparty: inst.clientName,
+            sellerName: payload.sellerName || inst.sellerName,
+            accountId: payload.accountId,
+            noteId: inst.noteId,
+            installmentId: inst.id,
+            amount: netReceived,
+            dueDate: inst.dueDate,
+            paidDate: payload.paidDate,
+            status: 'pago',
+          };
+          return {
+            ...prev,
+            installments: updatedInsts,
+            notes: updatedNotes,
+            transactions: [newTx, ...prev.transactions],
+          };
+        });
+      }
+      await logAudit({
+        action: 'RECEBIMENTO_RAPIDO_PARCELA',
+        actionType: 'BAIXA',
+        entity: 'installments',
+        entityId: inst.id,
+        targetLabel: inst.clientName,
+        summary: `Recebido R$ ${netReceived.toFixed(2)} (${methodLabel}) na parcela ${inst.installmentNumber}/${inst.totalInstallments} de ${inst.clientName}.`,
+        details: metaSuffix,
+      });
+      showToast(
+        'success',
+        `Recebimento registrado: ${formatCurrencyBRL(netReceived)} (${methodLabel}).`
+      );
+      return;
+    }
+
+    if (payload.mode === 'consignado' && payload.consignment) {
+      const cons = payload.consignment;
+      const nextConverted = Number(
+        Math.min(cons.totalValue, cons.convertedValue + payload.amountReceived).toFixed(2)
+      );
+      const isFull = nextConverted >= cons.totalValue - 0.01;
+      const nextStatus = isFull ? ('convertido_venda' as const) : ('devolvido_parcial' as const);
+      if (user) {
+        await updateConsignment(cons.id, {
+          ...cons,
+          convertedValue: nextConverted,
+          status: nextStatus,
+        });
+        if (payload.accountId) {
+          await createTransaction(user.uid, {
+            type: 'receita',
+            costType: 'variavel',
+            category: `Recebimento Consignado (${methodLabel})`,
+            description: `Consignado ${cons.consignmentCode} - ${cons.clientName}${metaSuffix ? ` · ${metaSuffix}` : ''}`,
+            counterparty: cons.clientName,
+            accountId: payload.accountId,
+            amount: netReceived,
+            dueDate: payload.paidDate,
+            paidDate: payload.paidDate,
+            status: 'pago',
+          });
+        }
+      } else {
+        const newTx: FinancialTransaction = {
+          id: makeLocalId('trx'),
+          ownerId: activeUid,
+          type: 'receita',
+          costType: 'variavel',
+          category: `Recebimento Consignado (${methodLabel})`,
+          description: `Consignado ${cons.consignmentCode} - ${cons.clientName}${metaSuffix ? ` · ${metaSuffix}` : ''}`,
+          counterparty: cons.clientName,
+          sellerName: payload.sellerName || cons.sellerName,
+          accountId: payload.accountId,
+          noteId: '',
+          installmentId: '',
+          amount: netReceived,
+          dueDate: payload.paidDate,
+          paidDate: payload.paidDate,
+          status: 'pago',
+        };
+        updateLocalDb((prev) => ({
+          ...prev,
+          consignments: prev.consignments.map((c) =>
+            c.id === cons.id
+              ? { ...c, convertedValue: nextConverted, status: nextStatus }
+              : c
+          ),
+          transactions: [newTx, ...prev.transactions],
+        }));
+      }
+      await logAudit({
+        action: 'RECEBIMENTO_RAPIDO_CONSIGNADO',
+        actionType: 'BAIXA',
+        entity: 'consignments',
+        entityId: cons.id,
+        targetLabel: cons.clientName,
+        summary: `Recebido R$ ${netReceived.toFixed(2)} (${methodLabel}) do consignado ${cons.consignmentCode} (${cons.clientName}).`,
+        details: metaSuffix,
+      });
+      showToast(
+        'success',
+        `Baixa de consignado registrada: ${formatCurrencyBRL(netReceived)}.`
+      );
+      return;
+    }
+
+    // Standalone receipt (avulso)
+    const cp = payload.counterparty || 'Cliente Balcão';
+    const cat = payload.category || `Recebimento Avulso (${methodLabel})`;
+    if (user) {
+      await createTransaction(user.uid, {
+        type: 'receita',
+        costType: 'variavel',
+        category: cat,
+        description: `Recebimento avulso (${methodLabel}) - ${cp}${metaSuffix ? ` · ${metaSuffix}` : ''}`,
+        counterparty: cp,
+        accountId: payload.accountId,
+        amount: netReceived,
+        dueDate: payload.paidDate,
+        paidDate: payload.paidDate,
+        status: 'pago',
+      });
+    } else {
+      const newTx: FinancialTransaction = {
+        id: makeLocalId('trx'),
+        ownerId: activeUid,
+        type: 'receita',
+        costType: 'variavel',
+        category: cat,
+        description: `Recebimento avulso (${methodLabel}) - ${cp}${metaSuffix ? ` · ${metaSuffix}` : ''}`,
+        counterparty: cp,
+        sellerName: payload.sellerName,
+        accountId: payload.accountId,
+        noteId: '',
+        installmentId: '',
+        amount: netReceived,
+        dueDate: payload.paidDate,
+        paidDate: payload.paidDate,
+        status: 'pago',
+      };
+      updateLocalDb((prev) => ({
+        ...prev,
+        transactions: [newTx, ...prev.transactions],
+      }));
+    }
+    await logAudit({
+      action: 'RECEBIMENTO_AVULSO',
+      actionType: 'CRIADO',
+      entity: 'transactions',
+      targetLabel: cp,
+      summary: `Recebimento avulso de R$ ${netReceived.toFixed(2)} (${methodLabel}) registrado para ${cp}.`,
+      details: metaSuffix,
+    });
+    showToast(
+      'success',
+      `Recebimento avulso registrado: ${formatCurrencyBRL(netReceived)} (${methodLabel}).`
+    );
+  };
+
   const navGroups = rawNavGroups
     .map((group) => ({
       ...group,
@@ -3059,7 +3875,7 @@ function AppContent() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => safeNavigateTab(item.id)}
                     className={`w-full flex items-center justify-between px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-red-600 text-white border border-amber-400/40'
@@ -3091,7 +3907,7 @@ function AppContent() {
             <div className="flex items-center justify-between gap-2">
               <p className="font-semibold text-white truncate">{businessName}</p>
               <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
-                {isMasterSession ? 'Mestre' : 'Vendedora'}
+                {isMasterSession ? 'Mestre' : getRoleDisplayLabel(activeRole)}
               </span>
             </div>
             <p className="text-zinc-500 truncate mt-0.5">{operatorEmail}</p>
@@ -3140,7 +3956,7 @@ function AppContent() {
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setActiveTab(item.id);
+                        safeNavigateTab(item.id);
                         setMobileMenuOpen(false);
                       }}
                       className={`w-full flex items-center justify-between px-3 py-2 text-xs font-semibold rounded-lg ${
@@ -3202,7 +4018,7 @@ function AppContent() {
               products={products}
               appointments={scopedAppointments}
               consignments={scopedConsignments}
-              onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateTab={safeNavigateTab}
             />
             {pwaInstallPrompt && (
               <button
@@ -3236,13 +4052,31 @@ function AppContent() {
             >
               <Keyboard className="w-4 h-4" />
             </button>
+            {isTabAllowedForRole('import', activeRole) && capabilities.canManageCostsAndDre && (
+              <button
+                type="button"
+                onClick={() => safeNavigateTab('import')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
+                Excel
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setActiveTab('import')}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setIsQuickSaleModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-zinc-900 border border-red-500/60 hover:bg-red-600/20 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
-              Excel
+              <Plus className="w-3.5 h-3.5 text-red-400" />
+              Nova Venda
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsQuickReceiptModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-black bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Novo Recebimento
             </button>
             <button
               type="button"
@@ -3316,23 +4150,13 @@ function AppContent() {
                   <AuditReviewReminderAlert
                     businessName={businessName}
                     evaluation={auditEvaluation}
-                    onOpenAudit={() => setActiveTab('governance')}
-                    onMarkReviewed={async () => {
-                      await persistProfilePatch({
-                        lastAuditConsultedAt: new Date().toISOString(),
-                      });
-                      await logAudit({
-                        action: 'AUDITORIA_REVISADA',
-                        actionType: 'APROVACAO',
-                        entity: 'auditoria',
-                        summary: 'Revisão periódica de auditoria e segurança confirmada pelo painel rápido.',
-                        status: 'sucesso',
-                      });
-                    }}
+                    onOpenAudit={() => safeNavigateTab('governance')}
+                    onMarkReviewed={handleMarkAuditReviewed}
                   />
                 </div>
               )}
 
+              <div key={activeTab} className="tf-tab-enter space-y-6">
               {activeTab === 'overview' && (
                 <OverviewDashboard
                   metrics={metrics}
@@ -3364,23 +4188,11 @@ function AppContent() {
                   completedAppointmentsCount={completedAppointmentsCount}
                   clients={scopedClients}
                   seeding={seeding}
-                  onSeedSample={async () => {
-                    setSeeding(true);
-                    try {
-                      if (user) {
-                        await seedSamplePortfolio(user.uid);
-                      } else {
-                        updateLocalDb((prev) => buildLocalSeedState(prev, activeUid));
-                      }
-                      await logAudit({
-                        action: 'POPULAR_BASE_MODELO',
-                        actionType: 'CRIADO',
-                        entity: 'sistema',
-                        summary: 'Base modelo da boutique carregada para testes operacionais.',
-                      });
-                    } finally {
-                      setSeeding(false);
-                    }
+                  canSeedSample={isMasterSession && capabilities.canSeedModelData}
+                  onSeedSample={() => {
+                    void handleSeedSampleFromHub().catch(() => {
+                      // Error toast already displayed by handleSeedSampleFromHub
+                    });
                   }}
                   onUpdateMonthlyGoal={async (goal) => {
                     await persistProfilePatch({ monthlyRevenueGoal: goal });
@@ -3397,12 +4209,41 @@ function AppContent() {
                     setActiveTab('notes');
                     setIsNewNoteModalOpen(true);
                   }}
-                  onNavigate={(tab) => setActiveTab(tab)}
+                  onNavigate={safeNavigateTab}
                   onOpenClientDossier={(clientName) => setOverviewDossierClientName(clientName)}
                 />
               )}
 
-              {activeTab === 'annual' && capabilities.canViewAdminSection && (
+              {activeTab === 'sales_receipts' && (
+                <SalesReceiptsView
+                  businessName={businessName}
+                  products={products}
+                  clients={scopedClients}
+                  accounts={accounts}
+                  sellersList={scopedSellersList}
+                  activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
+                  saleRecords={saleRecords}
+                  transactions={scopedTransactions}
+                  installments={scopedInstallments}
+                  consignments={scopedConsignments}
+                  auditLogs={auditLogs}
+                  offlineQueue={offlineQueue}
+                  isOnline={isOnline}
+                  syncingOffline={syncingOffline}
+                  defaultInterestRate={defaultInterestRate}
+                  defaultCardFeePercent={profile?.defaultCardFeePercent}
+                  defaultTaxPercent={profile?.defaultTaxPercent}
+                  defaultCommissionPercent={profile?.defaultCommissionPercent}
+                  maxDiscountPercent={capabilities.maxDiscountPercent}
+                  canProcessReturns={capabilities.canProcessReturns}
+                  onSyncOfflineQueue={handleSyncOfflineQueue}
+                  onRecordSale={handleRecordBoutiqueSale}
+                  onSubmitReceipt={handleSubmitQuickReceipt}
+                  onRevertInstallmentPayment={handleRevertInstallmentEntry}
+                />
+              )}
+
+              {activeTab === 'annual' && isTabAllowedForRole('annual', activeRole) && capabilities.canViewAdminSection && (
                 <AnnualReportsView
                   businessName={businessName}
                   annualHealthSeries={annualHealthSeries}
@@ -3414,10 +4255,12 @@ function AppContent() {
                   metrics={metrics}
                   storeMonthlyHours={storeMonthlyHours}
                   monthlyRevenueGoal={monthlyRevenueGoal}
+                  saleRecords={saleRecords}
+                  sellers={sellers}
                 />
               )}
 
-              {activeTab === 'sellers' && capabilities.canViewAdminSection && (
+              {activeTab === 'sellers' && isTabAllowedForRole('sellers', activeRole) && capabilities.canViewAdminSection && (
                 <SellersAndRoomsView
                   sellers={sellers}
                   sellerPerformance={sellerPerformance}
@@ -3482,8 +4325,8 @@ function AppContent() {
                       status: 'alerta',
                     });
                   }}
-                  onOpenExcelImport={() => setActiveTab('import')}
-                  onOpenAccessManager={() => setActiveTab('governance')}
+                  onOpenExcelImport={() => safeNavigateTab('import')}
+                  onOpenAccessManager={() => safeNavigateTab('governance')}
                 />
               )}
 
@@ -3516,42 +4359,7 @@ function AppContent() {
                   storeCredits={storeCredits}
                   giftCards={giftCards}
                   businessName={businessName}
-                  onCreateProduct={async (input) => {
-                    const prodId = user
-                      ? await createProduct(user.uid, input)
-                      : makeLocalId('prd');
-                    if (!user) {
-                      const createdProd: BoutiqueProduct = { id: prodId, ownerId: activeUid, ...input };
-                      const mov =
-                        input.stockQty > 0
-                          ? [
-                              createStockMovementEntry({
-                                ownerId: activeUid,
-                                product: createdProd,
-                                movementType: 'compra',
-                                quantityDelta: input.stockQty,
-                                balanceBefore: 0,
-                                balanceAfter: input.stockQty,
-                                operatorName: operatorDisplayName,
-                                operatorEmail,
-                                reason: 'Cadastro inicial de peça no catálogo',
-                              }),
-                            ]
-                          : [];
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        products: [createdProd, ...prev.products],
-                        stockMovements: [...mov, ...prev.stockMovements],
-                      }));
-                    }
-                    await logAudit({
-                      action: 'CADASTRAR_PECA',
-                      actionType: 'CRIADO',
-                      entity: 'products',
-                      targetLabel: `${input.name} (${input.sku})`,
-                      summary: `Peça "${input.name}" (${input.sku}) cadastrada com estoque ${input.stockQty}.`,
-                    });
-                  }}
+                  onCreateProduct={handleCreateProduct}
                   onUpdateProduct={async (productId, input) => {
                     const previous = products.find((product) => product.id === productId);
                     const details = previous
@@ -3612,216 +4420,7 @@ function AppContent() {
                     });
                   }}
                   onAdjustStock={handleStockAdjustment}
-                  onRecordSale={async (input) => {
-                    const prepared = prepareBoutiqueSale(input, activeUid);
-                    const saleCode = `VND-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${String(saleRecords.length + 1).padStart(3, '0')}`;
-                    if (user) {
-                      await recordBoutiqueSale(user.uid, input);
-                    } else {
-                      const today = todayISO();
-                      const nowIso = new Date().toISOString();
-                      const finalTotal = prepared.finalTotal;
-                      const summaryText = prepared.summaryText;
-                      updateLocalDb((prev) => {
-                        const newMovs: StockMovementEntry[] = [];
-                        const updatedProducts = prev.products.map((p) => {
-                          const sold = prepared.items.find((i) => i.product.id === p.id);
-                          if (!sold) return p;
-                          const afterQty = Math.max(0, p.stockQty - sold.quantity);
-                          newMovs.push(
-                            createStockMovementEntry({
-                              ownerId: activeUid,
-                              product: p,
-                              movementType: 'venda',
-                              quantityDelta: -sold.quantity,
-                              balanceBefore: p.stockQty,
-                              balanceAfter: afterQty,
-                              operatorName: operatorDisplayName,
-                              operatorEmail,
-                              reason: `Venda PDV ${saleCode} (${input.clientName})`,
-                              relatedRef: saleCode,
-                            })
-                          );
-                          return { ...p, stockQty: afterQty };
-                        });
-
-                        const openShift = prev.cashShifts.find((s) => s.status === 'aberto');
-                        const saleRecord: SaleTransactionRecord = {
-                          id: makeLocalId('vnd'),
-                          ownerId: activeUid,
-                          saleCode,
-                          saleDate: todayISO(),
-                          createdAt: nowIso,
-                          clientId: input.clientId || '',
-                          clientName: input.clientName,
-                          clientDocument: input.clientDocument,
-                          clientPhone: input.clientPhone,
-                          sellerName: input.sellerName || operatorDisplayName,
-                          paymentMethod: input.paymentMethod,
-                          accountId: input.accountId,
-                          shiftId: openShift?.id,
-                          items: prepared.items.map((it) => ({
-                            productId: it.product.id,
-                            sku: it.product.sku,
-                            name: it.product.name,
-                            brand: it.product.brand || 'Boutique',
-                            size: it.product.size,
-                            color: it.product.color,
-                            quantity: it.quantity,
-                            unitPrice: it.unitPrice,
-                            unitCost: it.product.avgCostPrice ?? it.product.costPrice ?? 0,
-                          })),
-                          subtotalBRL: prepared.subtotal,
-                          discountBRL: prepared.discount,
-                          storeCreditUsedBRL: prepared.storeCreditUsedBRL,
-                          giftCardUsedBRL: prepared.giftCardUsedBRL,
-                          finalTotalBRL: prepared.finalTotal,
-                          estimatedCostBRL: prepared.estimatedCostBRL,
-                          estimatedFeesAndCommissionBRL: prepared.estimatedFeesAndCommissionBRL,
-                          estimatedNetProfitBRL: prepared.estimatedNetProfitBRL,
-                          status: 'concluida',
-                          notes: input.notes,
-                        };
-
-                        const nextCredits =
-                          prepared.storeCreditUsedBRL > 0
-                            ? [
-                                {
-                                  id: makeLocalId('crd'),
-                                  ownerId: activeUid,
-                                  clientId: input.clientId || '',
-                                  clientName: input.clientName,
-                                  type: 'debito' as const,
-                                  amountBRL: prepared.storeCreditUsedBRL,
-                                  originRef: saleCode,
-                                  notes: `Uso em venda PDV ${saleCode}`,
-                                  createdAt: nowIso,
-                                },
-                                ...prev.storeCredits,
-                              ]
-                            : prev.storeCredits;
-
-                        const nextShifts = openShift
-                          ? prev.cashShifts.map((s) => {
-                              if (s.id !== openShift.id) return s;
-                              const cashDelta = input.paymentMethod === 'avista' ? finalTotal : 0;
-                              const pixDelta = input.paymentMethod === 'pix' ? finalTotal : 0;
-                              const debitDelta = input.paymentMethod === 'cartao_debito' ? finalTotal : 0;
-                              const creditDelta = input.paymentMethod === 'cartao' ? finalTotal : 0;
-                              return {
-                                ...s,
-                                expectedCashBRL: Number((s.expectedCashBRL + cashDelta).toFixed(2)),
-                                expectedPixBRL: Number((s.expectedPixBRL + pixDelta).toFixed(2)),
-                                expectedDebitBRL: Number((s.expectedDebitBRL + debitDelta).toFixed(2)),
-                                expectedCreditBRL: Number((s.expectedCreditBRL + creditDelta).toFixed(2)),
-                              };
-                            })
-                          : prev.cashShifts;
-
-                        const pts = Math.floor(prepared.subtotal / 10);
-                        const updatedClients = prev.clients.map((c) =>
-                          (input.clientId && c.id === input.clientId) ||
-                          c.name.trim().toLowerCase() === input.clientName.trim().toLowerCase()
-                            ? { ...c, loyaltyPoints: (c.loyaltyPoints || 0) + pts }
-                            : c
-                        );
-
-                        if (input.paymentMethod === 'promissoria') {
-                          const noteId = makeLocalId('not');
-                          const count = Math.max(1, input.installmentsCount);
-                          const per = Number((finalTotal / count).toFixed(2));
-                          const newNote: PromissoryNote = {
-                            id: noteId,
-                            ownerId: activeUid,
-                            clientName: input.clientName,
-                            clientDocument: input.clientDocument,
-                            clientPhone: input.clientPhone,
-                            openingDate: today,
-                            firstDueDate: input.firstDueDate || addMonthsISO(today, 1),
-                            totalAmount: finalTotal,
-                            installmentsCount: count,
-                            interestRateMonthly: input.interestRateMonthly,
-                            accountId: input.accountId,
-                            sellerName: input.sellerName,
-                            roomLabel: input.roomLabel || 'Balcão Principal',
-                            status: 'ativa',
-                            source: 'manual',
-                            notes: [
-                              summaryText,
-                              prepared.discount > 0 ? `Desconto: R$ ${prepared.discount.toFixed(2)}` : '',
-                              input.notes,
-                            ].filter(Boolean).join(' · '),
-                          };
-                          const newInsts: Installment[] = Array.from({ length: count }, (_, i) => ({
-                            id: makeLocalId('ins'),
-                            ownerId: activeUid,
-                            noteId,
-                            clientName: input.clientName,
-                            openingDate: today,
-                            installmentNumber: i + 1,
-                            totalInstallments: count,
-                            amount: i === count - 1 ? Number((finalTotal - per * (count - 1)).toFixed(2)) : per,
-                            paidAmount: 0,
-                            dueDate: addMonthsISO(newNote.firstDueDate, i),
-                            paidDate: '',
-                            status: 'pendente',
-                            notes: '',
-                          }));
-                          return {
-                            ...prev,
-                            products: updatedProducts,
-                            clients: updatedClients,
-                            stockMovements: [...newMovs, ...prev.stockMovements],
-                            saleRecords: [saleRecord, ...prev.saleRecords],
-                            storeCredits: nextCredits,
-                            cashShifts: nextShifts,
-                            notes: [newNote, ...prev.notes],
-                            installments: [...prev.installments, ...newInsts],
-                          };
-                        }
-                        const newTx: FinancialTransaction = {
-                          id: makeLocalId('trx'),
-                          ownerId: activeUid,
-                          type: 'receita',
-                          costType: 'variavel',
-                          category:
-                            input.paymentMethod === 'cartao' || input.paymentMethod === 'cartao_debito'
-                              ? 'Venda Cartão Boutique'
-                              : input.paymentMethod === 'pix'
-                                ? 'Venda Pix Boutique'
-                                : 'Venda à Vista Boutique',
-                          description: `Venda ${saleCode}: ${summaryText}; subtotal R$ ${prepared.subtotal.toFixed(2)}; desconto R$ ${prepared.discount.toFixed(2)}`,
-                          counterparty: input.clientName,
-                          sellerName: input.sellerName,
-                          accountId: input.accountId,
-                          noteId: '',
-                          installmentId: '',
-                          amount: finalTotal,
-                          dueDate: today,
-                          paidDate: today,
-                          status: 'pago',
-                        };
-                        return {
-                          ...prev,
-                          products: updatedProducts,
-                          clients: updatedClients,
-                          stockMovements: [...newMovs, ...prev.stockMovements],
-                          saleRecords: [saleRecord, ...prev.saleRecords],
-                          storeCredits: nextCredits,
-                          cashShifts: nextShifts,
-                          transactions: [newTx, ...prev.transactions],
-                        };
-                      });
-                    }
-                    await logAudit({
-                      action: 'VENDA_PDV',
-                      actionType: 'CRIADO',
-                      entity: 'sales',
-                      targetLabel: `${saleCode} · ${input.clientName}`,
-                      summary: `Venda PDV ${saleCode} (${input.paymentMethod}) para ${input.clientName}: subtotal R$ ${prepared.subtotal.toFixed(2)}, desconto R$ ${prepared.discount.toFixed(2)}, líquido R$ ${prepared.finalTotal.toFixed(2)}.`,
-                      details: prepared.summaryText,
-                    });
-                  }}
+                  onRecordSale={handleRecordBoutiqueSale}
                   onRecordReturnExchange={handleRecordReturnExchange}
                   onCreateReservation={handleCreateReservation}
                   onRequestApproval={handleRequestApproval}
@@ -3850,8 +4449,9 @@ function AppContent() {
                   canManageProducts={capabilities.canManageCatalog}
                   canManagePurchases={capabilities.canManagePurchases}
                   onAdjustStock={handleStockAdjustment}
+                  onCreateProduct={capabilities.canManageCatalog ? handleCreateProduct : undefined}
                   onOpenBarcodeLookup={() => setStockScannerOpen(true)}
-                  onOpenImportProducts={() => setActiveTab('import')}
+                  onOpenImportProducts={() => safeNavigateTab('import')}
                   onCreateSupplier={handleCreateSupplier}
                   onCreatePurchaseOrder={handleCreatePurchaseOrder}
                   onReceivePurchaseOrder={handleReceivePurchaseOrder}
@@ -3896,7 +4496,7 @@ function AppContent() {
                   onCreateWishlistItem={handleCreateWishlistItem}
                   onMarkWishlistNotified={handleMarkWishlistNotified}
                   onUpdateClientLgpd={handleUpdateClientLgpd}
-                  onOpenAppointmentsForClient={() => setActiveTab('appointments')}
+                  onOpenAppointmentsForClient={() => setActiveTab('clients')}
                   onCreateClient={async (input) => {
                     let clientId: string;
                     if (user) {
@@ -4030,94 +4630,7 @@ function AppContent() {
                     setPrefillConsignmentClient(client);
                     setActiveTab('consignments');
                   }}
-                  onOpenExcelImport={() => setActiveTab('import')}
-                />
-              )}
-
-              {activeTab === 'appointments' && (
-                <AppointmentsView
-                  appointments={scopedAppointments}
-                  clients={scopedClients}
-                  businessName={businessName}
-                  onCreateAppointment={async (input) => {
-                    if (user) {
-                      await createAppointment(user.uid, input);
-                    } else {
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        appointments: [{ id: makeLocalId('apt'), ownerId: activeUid, ...input }, ...prev.appointments],
-                      }));
-                    }
-                    await logAudit({
-                      action: 'AGENDAR_ATENDIMENTO_VIP',
-                      actionType: 'CRIADO',
-                      entity: 'appointments',
-                      targetLabel: input.clientName,
-                      summary: `Atendimento "${input.serviceType}" agendado para ${input.clientName} com ${input.sellerName} (${input.date} ${input.startTime}).`,
-                    });
-                  }}
-                  onUpdateStatus={async (id, status, notified) => {
-                    const target = appointments.find((a) => a.id === id);
-                    if (user) {
-                      await updateAppointmentStatus(id, status, notified);
-                    } else {
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        appointments: prev.appointments.map((a) =>
-                          a.id === id
-                            ? { ...a, status, ...(notified !== undefined ? { whatsappNotifiedAt: notified } : {}) }
-                            : a
-                        ),
-                      }));
-                    }
-                    await logAudit({
-                      action: 'STATUS_ATENDIMENTO',
-                      actionType: 'ATUALIZADO',
-                      entity: 'appointments',
-                      entityId: id,
-                      targetLabel: target?.clientName || id,
-                      summary: `Status do atendimento de ${target?.clientName || id} alterado para "${status}".`,
-                    });
-                  }}
-                  onDeleteAppointment={async (id) => {
-                    const target = appointments.find((a) => a.id === id);
-                    if (user) {
-                      await deleteAppointment(id);
-                    } else {
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        appointments: prev.appointments.filter((a) => a.id !== id),
-                      }));
-                    }
-                    await logAudit({
-                      action: 'EXCLUIR_ATENDIMENTO',
-                      actionType: 'EXCLUIDO',
-                      entity: 'appointments',
-                      entityId: id,
-                      targetLabel: target?.clientName || id,
-                      summary: `Agendamento de ${target?.clientName || id} excluído.`,
-                      status: 'alerta',
-                    });
-                  }}
-                  onLogWhatsapp={async (input) => {
-                    if (user) {
-                      await logWhatsappDispatch(user.uid, input);
-                    } else {
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        whatsappLogs: [
-                          {
-                            id: makeLocalId('wpp'),
-                            ownerId: activeUid,
-                            sentDate: todayISO(),
-                            ...input,
-                            relatedId: input.relatedId || '',
-                          },
-                          ...prev.whatsappLogs,
-                        ],
-                      }));
-                    }
-                  }}
+                  onOpenExcelImport={() => safeNavigateTab('import')}
                 />
               )}
 
@@ -4311,7 +4824,7 @@ function AppContent() {
                       targetLabel: quote.clientName,
                       summary: `Atendimento VIP agendado a partir do orçamento ${quote.quoteCode} (${quote.clientName}).`,
                     });
-                    setActiveTab('appointments');
+                    setActiveTab('consignments');
                   }}
                 />
               )}
@@ -4322,6 +4835,7 @@ function AppContent() {
                   clients={scopedClients}
                   legalTerms={scopedLegalTerms}
                   sellersList={scopedSellersList}
+                  canDeleteTerm={isMasterSession}
                   onCreateTerm={async (input) => {
                     if (user) {
                       await createLegalTerm(user.uid, input);
@@ -4506,30 +5020,7 @@ function AppContent() {
                       summary: `Recebido R$ ${paidAmount.toFixed(2)} da parcela ${inst.installmentNumber}/${inst.totalInstallments} de ${inst.clientName}.`,
                     });
                   }}
-                  onRevertInstallment={async (inst) => {
-                    if (user) {
-                      await revertInstallmentPayment(inst);
-                    } else {
-                      updateLocalDb((prev) => ({
-                        ...prev,
-                        installments: prev.installments.map((item) =>
-                          item.id === inst.id ? { ...item, paidAmount: 0, paidDate: '', status: 'pendente' } : item
-                        ),
-                        notes: prev.notes.map((n) =>
-                          n.id === inst.noteId ? { ...n, status: 'ativa' } : n
-                        ),
-                      }));
-                    }
-                    await logAudit({
-                      action: 'ESTORNO_PARCELA',
-                      actionType: 'ESTORNO',
-                      entity: 'installments',
-                      entityId: inst.id,
-                      targetLabel: inst.clientName,
-                      summary: `Pagamento da parcela ${inst.installmentNumber}/${inst.totalInstallments} de ${inst.clientName} estornado.`,
-                      status: 'alerta',
-                    });
-                  }}
+                  onRevertInstallment={handleRevertInstallmentEntry}
                   onDeleteNote={async (noteId) => {
                     const target = notes.find((n) => n.id === noteId);
                     if (user) {
@@ -4751,6 +5242,13 @@ function AppContent() {
                   recurringEntries={recurringEntries}
                   salesRecords={saleRecords}
                   businessName={businessName}
+                  structuralSettings={structuralSettings}
+                  storeMonthlyHours={storeMonthlyHours}
+                  onOpenStructuralSettings={
+                    isTabAllowedForRole('structural_settings', activeRole) && isMasterSession
+                      ? () => safeNavigateTab('structural_settings')
+                      : undefined
+                  }
                   onOpenCashShift={handleOpenCashShift}
                   onAddCashShiftMovement={handleAddCashShiftMovement}
                   onCloseCashShift={handleCloseCashShift}
@@ -4867,7 +5365,7 @@ function AppContent() {
                 />
               )}
 
-              {activeTab === 'pricing' && capabilities.canViewAdminSection && (
+              {activeTab === 'pricing' && isTabAllowedForRole('pricing', activeRole) && capabilities.canViewAdminSection && (
                 <PricingView
                   products={products}
                   fixedMonthlyCosts={metrics.fixedCostsTotal}
@@ -4897,6 +5395,70 @@ function AppContent() {
                   onOpenCatalog={() => setActiveTab('catalog')}
                 />
               )}
+
+              {activeTab === 'structural_settings' &&
+                isTabAllowedForRole('structural_settings', activeRole) &&
+                isMasterSession && (
+                  <StructuralSettingsView
+                    profile={profile}
+                    sellers={sellers}
+                    metrics={metrics}
+                    recurringEntries={recurringEntries}
+                    onSaveSettings={async ({ profilePatch, structuralSettings: nextStruct }) => {
+                      await persistProfilePatch({
+                        ...profilePatch,
+                        structuralSettings: nextStruct,
+                      });
+                      await logAudit({
+                        action: 'ATUALIZAR_ESTRUTURA_FINANCEIRA',
+                        actionType: 'ATUALIZADO',
+                        entity: 'settings',
+                        summary: `Custos estruturais e metas atualizados (meta mensal R$ ${Number(profilePatch.monthlyRevenueGoal ?? monthlyRevenueGoal).toFixed(2)}).`,
+                      });
+                      showToast('success', 'Estrutura financeira e metas salvas com sucesso.', 'struct-save');
+                    }}
+                    onSyncFixedCostsToRecurring={async (items) => {
+                      const existingKeys = new Set(
+                        recurringEntries.map((r) => `${r.type}|${r.description.trim().toLowerCase()}`)
+                      );
+                      const fresh = items.filter(
+                        (item) => !existingKeys.has(`${item.type}|${item.description.trim().toLowerCase()}`)
+                      );
+                      for (const item of fresh) {
+                        await handleCreateRecurringEntry(item);
+                      }
+                      if (fresh.length > 0) {
+                        await logAudit({
+                          action: 'SINCRONIZAR_CUSTOS_FIXOS',
+                          actionType: 'CRIADO',
+                          entity: 'transactions',
+                          summary: `${fresh.length} custo(s) fixo(s) estrutural(is) enviado(s) para recorrências mensais.`,
+                        });
+                      }
+                      return fresh.length;
+                    }}
+                    onApplyGoalToSellers={async (goalPerSeller) => {
+                      if (user) {
+                        for (const s of sellers) {
+                          const { id, ownerId: _o, ...rest } = s;
+                          void _o;
+                          await updateSeller(id, { ...rest, monthlyGoal: goalPerSeller });
+                        }
+                      } else {
+                        updateLocalDb((prev) => ({
+                          ...prev,
+                          sellers: prev.sellers.map((s) => ({ ...s, monthlyGoal: goalPerSeller })),
+                        }));
+                      }
+                      await logAudit({
+                        action: 'APLICAR_META_VENDEDORAS',
+                        actionType: 'ATUALIZADO',
+                        entity: 'sellers',
+                        summary: `Meta individual de R$ ${goalPerSeller.toFixed(2)} aplicada para ${sellers.length} vendedora(s).`,
+                      });
+                    }}
+                  />
+                )}
 
               {activeTab === 'whatsapp' && (
                 <WhatsappHubView
@@ -4969,7 +5531,7 @@ function AppContent() {
                 />
               )}
 
-              {activeTab === 'import' && (
+              {activeTab === 'import' && isTabAllowedForRole('import', activeRole) && capabilities.canManageCostsAndDre && (
                 <ExcelImportView
                   accounts={accounts}
                   defaultInterestRate={defaultInterestRate}
@@ -5085,6 +5647,9 @@ function AppContent() {
                             size: p.size,
                             color: p.color,
                             supplier: p.supplier,
+                            brand: p.brand || '',
+                            collection: p.collection || '',
+                            season: p.season || '',
                             costPrice: p.costPrice,
                             salePrice: p.salePrice,
                             stockQty: p.stockQty,
@@ -5216,14 +5781,14 @@ function AppContent() {
                     if (mode === 'transactions' && capabilities.canManageCostsAndDre) setActiveTab('accounts');
                     else if (mode === 'products') setActiveTab('catalog');
                     else if (mode === 'clients') setActiveTab('clients');
-                    else if (mode === 'appointments') setActiveTab('appointments');
+                    else if (mode === 'appointments') setActiveTab('clients');
                     else if (mode === 'sellers' && capabilities.canManageSellersAndGoals) setActiveTab('sellers');
                     else setActiveTab('notes');
                   }}
                 />
               )}
 
-              {activeTab === 'reports' && capabilities.canViewAdminSection && (
+              {activeTab === 'reports' && isTabAllowedForRole('reports', activeRole) && capabilities.canViewAdminSection && (
                 <ReportsView
                   businessName={businessName}
                   metrics={metrics}
@@ -5241,25 +5806,27 @@ function AppContent() {
                   alerts30to45={alerts30to45}
                   alertMinDays={alertMinDays}
                   alertMaxDays={alertMaxDays}
+                  saleRecords={saleRecords}
+                  sellers={sellers}
                 />
               )}
 
-              {activeTab === 'attendance' && isMasterSession && user && (
-                <TimeClockDashboard
-                  ownerId={user.uid}
-                  sellerAccessAccounts={sellerAccessAccounts}
-                  onRecordExport={async (rowCount) => {
-                    await logAudit({
-                      action: 'EXPORTAR_RELATORIO_PONTO',
-                      actionType: 'EXPORTACAO',
-                      entity: 'attendanceDays',
-                      summary: `Relatório de ponto exportado em CSV com ${rowCount} registro(s).`,
-                    });
-                  }}
-                />
+              {activeTab === 'attendance' && (
+                <ErrorBoundary sectionLabel="Ponto & Banco de Horas">
+                  <AttendanceWorkspaceView
+                    ownerId={activeUid || 'workspace_boutique'}
+                    operatorName={operatorDisplayName}
+                    operatorEmail={operatorEmail}
+                    isMasterAccount={isMasterSession}
+                    sellers={sellers}
+                    sellerAccessAccounts={sellerAccessAccounts}
+                    onRecordAudit={logAudit}
+                    onToast={showToast}
+                  />
+                </ErrorBoundary>
               )}
 
-              {activeTab === 'governance' && capabilities.canManageBackupAndAudit && (
+              {activeTab === 'governance' && isTabAllowedForRole('governance', activeRole) && capabilities.canManageBackupAndAudit && (
                 <AdminGovernanceView
                   businessName={businessName}
                   userEmail={operatorEmail}
@@ -5318,13 +5885,13 @@ function AppContent() {
                           })
                       : undefined
                   }
-                  onNavigateTab={(tab) => setActiveTab(tab)}
+                  onNavigateTab={safeNavigateTab}
                   onOpenSettings={() => setSettingsOpen(true)}
                   onLockNow={handleSecureLock}
                 />
               )}
 
-              {activeTab === 'backup_vault' && capabilities.canAccessBackupHub && (
+              {activeTab === 'backup_vault' && isTabAllowedForRole('backup_vault', activeRole) && capabilities.canAccessBackupHub && (
                 <BackupsMemoryHubView
                   businessName={businessName}
                   userEmail={operatorEmail}
@@ -5374,12 +5941,13 @@ function AppContent() {
                           })
                       : undefined
                   }
-                  onNavigateTab={(tab) => setActiveTab(tab)}
+                  onNavigateTab={safeNavigateTab}
                   inactivityLockMinutes={inactivityLockMinutes}
                   onChangeInactivityLockMinutes={handleChangeInactivityLockMinutes}
                   hasCloudSync={Boolean(user)}
                 />
               )}
+              </div>
             </>
           )}
         </main>
@@ -5402,7 +5970,9 @@ function AppContent() {
         appointments={scopedAppointments}
         consignments={scopedConsignments}
         alerts30to45={alerts30to45}
-        onNavigateTab={(tab) => setActiveTab(tab)}
+        activeRole={activeRole}
+        structuralSettings={structuralSettings}
+        onNavigateTab={safeNavigateTab}
       />
 
       <BoutiqueSettingsModal
@@ -5432,7 +6002,7 @@ function AppContent() {
         onUnlock={() => {
           setPinLocked(false);
           if (pendingRoleAfterPin) {
-            void persistProfilePatch({ activeRole: pendingRoleAfterPin });
+            setMasterPreviewRole(pendingRoleAfterPin === 'dono_gestor' ? null : pendingRoleAfterPin);
             void logAudit({
               action: 'TROCA_PERFIL',
               actionType: 'ATUALIZADO',
@@ -5453,10 +6023,38 @@ function AppContent() {
           });
           setPinLocked(false);
           if (pendingRoleAfterPin) {
-            await persistProfilePatch({ activeRole: pendingRoleAfterPin });
+            setMasterPreviewRole(pendingRoleAfterPin === 'dono_gestor' ? null : pendingRoleAfterPin);
             setPendingRoleAfterPin(null);
           }
         }}
+      />
+
+      <QuickSaleModal
+        isOpen={isQuickSaleModalOpen}
+        onClose={() => setIsQuickSaleModalOpen(false)}
+        products={products}
+        clients={scopedClients}
+        accounts={accounts}
+        sellersList={scopedSellersList}
+        activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
+        defaultInterestRate={defaultInterestRate}
+        defaultCardFeePercent={profile?.defaultCardFeePercent}
+        defaultTaxPercent={profile?.defaultTaxPercent}
+        defaultCommissionPercent={profile?.defaultCommissionPercent}
+        maxDiscountPercent={capabilities.maxDiscountPercent}
+        onRecordSale={handleRecordBoutiqueSale}
+      />
+
+      <QuickReceiptModal
+        isOpen={isQuickReceiptModalOpen}
+        onClose={() => setIsQuickReceiptModalOpen(false)}
+        installments={scopedInstallments}
+        consignments={scopedConsignments}
+        clients={scopedClients}
+        accounts={accounts}
+        sellersList={scopedSellersList}
+        activeSellerDefault={dataSellerFilter !== ALL_SELLERS_FILTER ? dataSellerFilter : ''}
+        onSubmitReceipt={handleSubmitQuickReceipt}
       />
 
       <BarcodeScannerModal
@@ -5511,7 +6109,7 @@ function AppContent() {
           }}
           onOpenAppointmentsForClient={() => {
             setOverviewDossierClientName(null);
-            setActiveTab('appointments');
+            setActiveTab('clients');
           }}
           onSaveMeasurements={handleSaveClientMeasurements}
           onQuickUpdateClient={async (clientId, input) => {
@@ -5536,6 +6134,46 @@ function AppContent() {
           onCreateWishlistItem={handleCreateWishlistItem}
           onUpdateClientLgpd={handleUpdateClientLgpd}
         />
+      )}
+
+      {/* Global Action Toast Notifications */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[120] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-3 sm:px-0"
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto flex items-start gap-2.5 px-4 py-3 rounded-xl border shadow-2xl text-xs font-medium backdrop-blur-md ${
+                t.type === 'success'
+                  ? 'bg-[#0b1f18]/95 border-emerald-500/50 text-emerald-100'
+                  : t.type === 'warn'
+                    ? 'bg-[#211a08]/95 border-amber-500/50 text-amber-100'
+                    : 'bg-[#260b0e]/95 border-red-500/60 text-red-100'
+              }`}
+            >
+              {t.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    t.type === 'warn' ? 'text-amber-400' : 'text-red-400'
+                  }`}
+                />
+              )}
+              <span className="flex-1 leading-snug">{t.message}</span>
+              <button
+                type="button"
+                aria-label="Fechar notificação"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                className="text-zinc-400 hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

@@ -134,7 +134,7 @@ interface BackupsMemoryHubViewProps {
     report: BackupRestoreReport
   ) => Promise<void>;
   onRollbackLastRestore: () => Promise<void>;
-  onSeedSample: () => Promise<void>;
+  onSeedSample: () => Promise<boolean | void>;
   onClearSampleModel: () => Promise<number>;
   onResetAllSandbox?: () => Promise<void>;
   onQueryAuditLogsRange?: (startDateStr: string, endDateStr: string) => Promise<AuditLogEntry[]>;
@@ -250,6 +250,12 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
   const [auditPage, setAuditPage] = useState(1);
   const [chainVerifying, setChainVerifying] = useState(false);
   const [chainResult, setChainResult] = useState<AuditChainVerificationResult | null>(null);
+
+  useEffect(() => {
+    if (subTab === 'dados_modelo' && (!isMasterAccount || !canResetModelData)) {
+      setSubTab('backups');
+    }
+  }, [subTab, isMasterAccount, canResetModelData]);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
@@ -549,13 +555,27 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
 
   // --- Model Data & Cleanup Handlers ---
   const handleSeedModelAction = async () => {
+    if (!isMasterAccount || !canResetModelData) {
+      setHubFeedback({
+        type: 'err',
+        text: 'Somente a Conta Mestre (Proprietária) pode gerar dados modelo.',
+      });
+      return;
+    }
     setModelBusy(true);
     setHubFeedback(null);
     try {
-      await onSeedSample();
+      const ok = await onSeedSample();
+      if (ok === false) {
+        setHubFeedback({
+          type: 'err',
+          text: 'A geração de dados modelo não foi confirmada (verifique permissão de Conta Mestre ou execução em andamento).',
+        });
+        return;
+      }
       setHubFeedback({
         type: 'ok',
-        text: 'Dados modelo da Boutique (Colcci, Reserva, clientes, notas, consignados e histórico anual) gerados com sucesso!',
+        text: 'Dados modelo da Boutique (Colcci, Reserva, clientes, notas, vendas, consignados, ponto e histórico anual) gerados e verificados!',
       });
     } catch (err) {
       setHubFeedback({
@@ -798,7 +818,9 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
           [
             { id: 'backups', label: 'Backups & Cofre' },
             { id: 'memoria', label: 'Memória & Armazenamento' },
-            { id: 'dados_modelo', label: 'Dados Modelo & Limpeza' },
+            ...(isMasterAccount && canResetModelData
+              ? [{ id: 'dados_modelo', label: 'Dados Modelo & Limpeza' }]
+              : []),
             { id: 'auditoria', label: 'Auditorias' },
             { id: 'relatorios', label: 'Relatórios & Exportações' },
           ] as { id: HubSubTab; label: string }[]
@@ -1349,7 +1371,7 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
       )}
 
       {/* SUBTAB 3: DADOS MODELO & LIMPEZA */}
-      {subTab === 'dados_modelo' && (
+      {subTab === 'dados_modelo' && isMasterAccount && canResetModelData && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-6 bg-[#111114] border border-amber-500/40 rounded-xl p-6 space-y-4">
             <div className="flex items-center gap-2">
@@ -1367,15 +1389,21 @@ export const BackupsMemoryHubView: React.FC<BackupsMemoryHubViewProps> = ({
                 {sampleRecordsCount} registro(s)
               </span>
             </div>
-            <button
-              type="button"
-              disabled={seeding || modelBusy}
-              onClick={() => void handleSeedModelAction()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg"
-            >
-              <DatabaseZap className="w-4 h-4" />
-              {seeding || modelBusy ? 'Gerando Base Modelo...' : 'Gerar Dados Modelo'}
-            </button>
+            {!isMasterAccount || !canResetModelData ? (
+              <div className="p-4 rounded-xl bg-red-950/30 border border-red-700/50 text-xs text-red-200">
+                Apenas a Conta Mestre (Proprietária) pode gerar dados modelo ou demonstração.
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={seeding || modelBusy}
+                onClick={() => void handleSeedModelAction()}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg"
+              >
+                <DatabaseZap className="w-4 h-4" />
+                {seeding || modelBusy ? 'Gerando Base Modelo...' : 'Gerar Dados Modelo'}
+              </button>
+            )}
           </div>
 
           <div className="lg:col-span-6 bg-[#111114] border border-red-600/40 rounded-xl p-6 space-y-4">

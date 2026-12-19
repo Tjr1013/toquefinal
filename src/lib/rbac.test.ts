@@ -93,8 +93,32 @@ test('backup hub allows employees safe access while restricting critical backups
     assert.equal(caps.canAccessBackupHub, true);
     assert.equal(caps.canExportCriticalBackups, false);
     assert.equal(caps.canResetModelData, false);
+    assert.equal(caps.canSeedModelData, false);
+    assert.equal(caps.canManageBackupAndAudit, false);
+    assert.equal(caps.canManageCostsAndDre, false);
+    assert.equal(caps.canDeleteCriticalRecords, false);
+    assert.equal(caps.canManageMasterAccess, false);
     assert.equal(isTabAllowedForRole('backup_vault', employeeRole), true);
     assert.equal(isTabAllowedForRole('governance', employeeRole), false);
+    assert.equal(isTabAllowedForRole('import', employeeRole), false);
+    assert.equal(isTabAllowedForRole('appointments', employeeRole), false);
   }
 });
 
+test('sellers and cashiers are strictly blocked from critical administrative tabs', () => {
+  const restrictedTabs = ['annual', 'sellers', 'pricing', 'reports', 'governance', 'import', 'structural_settings', 'appointments'] as const;
+  for (const role of ['vendedora', 'caixa'] as const) {
+    for (const tab of restrictedTabs) {
+      assert.equal(isTabAllowedForRole(tab, role), false, `Expected ${role} to be blocked from ${tab}`);
+    }
+  }
+  assert.equal(isTabAllowedForRole('structural_settings', 'gerente'), false);
+  assert.equal(isTabAllowedForRole('structural_settings', 'dono_gestor'), true);
+  assert.equal(isTabAllowedForRole('accounts', 'vendedora'), false);
+  assert.equal(isTabAllowedForRole('stock', 'caixa'), false);
+  assert.equal(isTabAllowedForRole('appointments', 'dono_gestor'), false);
+  assert.equal(isTabAllowedForRole('attendance', 'vendedora'), true);
+  assert.equal(isTabAllowedForRole('attendance', 'caixa'), true);
+  assert.equal(isTabAllowedForRole('attendance', 'gerente'), true);
+  assert.equal(isTabAllowedForRole('attendance', 'dono_gestor'), true);
+});

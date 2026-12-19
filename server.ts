@@ -688,7 +688,7 @@ export async function createServerApp(options?: { dataDir?: string }) {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: process.env.ENABLE_HMR === 'true',
       },
       appType: 'spa',
     });

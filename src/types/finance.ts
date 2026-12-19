@@ -101,6 +101,7 @@ export interface OperatorSession {
 export type ActiveTab =
   | 'overview'
   | 'annual'
+  | 'sales_receipts'
   | 'sellers'
   | 'attendance'
   | 'catalog'
@@ -119,6 +120,7 @@ export type ActiveTab =
   | 'reports'
   | 'backup_vault'
   | 'governance'
+  | 'structural_settings'
   | 'lookbook';
 
 export type AccountType = 'caixa' | 'corrente' | 'poupanca' | 'investimento';
@@ -130,6 +132,7 @@ export type CostType = 'fixo' | 'variavel' | 'financeiro';
 export type TransactionStatus = 'pendente' | 'pago';
 
 export type ClientStatus = 'ativo' | 'vip' | 'inadimplente' | 'inativo';
+export type VipLoyaltyTier = 'padrao' | 'prata' | 'ouro' | 'diamante';
 export type ClientRecordType = 'cadastro' | 'prova' | 'atendimento' | 'cobranca' | 'pos_venda';
 export type AppointmentStatus = 'agendado' | 'confirmado' | 'concluido' | 'faltou' | 'cancelado';
 export type WhatsappLogCategory =
@@ -227,6 +230,8 @@ export interface BoutiqueClient {
   lgpdConsentDate?: string;
   lgpdRetentionUntil?: string;
   loyaltyPoints?: number;
+  vipTier?: VipLoyaltyTier;
+  vipDiscountPercent?: number;
   storeCreditBalance?: number;
   lastPurchaseDate?: string;
   totalPurchasesCount?: number;
@@ -378,6 +383,44 @@ export interface RoomGoalConfig {
   occupancyGoalPercent: number;
 }
 
+export interface StoreStructuralSettings {
+  // Custos Fixos Mensais (R$)
+  rentBRL: number;
+  utilitiesBRL: number;
+  internetPhoneBRL: number;
+  erpSoftwareBRL: number;
+  accountingBRL: number;
+  fixedPayrollBRL: number;
+  proLaboreBRL: number;
+  cleaningMaintenanceBRL: number;
+  fixedMarketingBRL: number;
+  insuranceOtherBRL: number;
+  // Custos Variáveis & Taxas (%) / por venda (R$)
+  taxPercent: number;
+  debitFeePercent: number;
+  creditCashFeePercent: number;
+  creditInstallmentFeePercent: number;
+  avgCommissionPercent: number;
+  packagingPerSaleBRL: number;
+  freightPerSaleBRL: number;
+  expectedDelinquencyPercent: number;
+  emergencyReservePercent: number;
+  desiredNetMarginPercent: number;
+  estimatedCmvPercent: number;
+  defaultInterestRateMonthly: number;
+  // Metas Editáveis
+  monthlyRevenueGoal: number;
+  minSurvivalGoalBRL: number;
+  idealGoalBRL: number;
+  stretchGoalBRL: number;
+  dailyRevenueGoalBRL: number;
+  targetAvgTicketBRL: number;
+  targetPiecesPerTicket: number;
+  targetConversionPct: number;
+  maxDelinquencyPct: number;
+  updatedAt?: string;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -397,6 +440,7 @@ export interface UserProfile {
   activeRole?: UserRoleMode;
   fittingRoomsCount?: number;
   roomGoals?: RoomGoalConfig[];
+  structuralSettings?: StoreStructuralSettings;
   pinEnabled?: boolean;
   pinCodeHash?: string;
   autoBackupReminderDays?: number;
@@ -723,6 +767,9 @@ export interface ExcelColumnMapping {
   prodSku: string;
   prodBarcode: string;
   prodName: string;
+  prodBrand: string;
+  prodCollection: string;
+  prodSeason: string;
   prodCategory: string;
   prodSize: string;
   prodColor: string;
@@ -730,6 +777,7 @@ export interface ExcelColumnMapping {
   prodCostPrice: string;
   prodSalePrice: string;
   prodStockQty: string;
+  prodMinStockQty: string;
   // Client specific
   clientEmail: string;
   clientSize: string;
@@ -748,6 +796,9 @@ export interface ParsedProductPreview {
   sku: string;
   barcode: string;
   name: string;
+  brand?: string;
+  collection?: string;
+  season?: string;
   category: string;
   size: string;
   color: string;
@@ -880,7 +931,8 @@ export type LegalTermType =
   | 'termo_crediario_promissoria'
   | 'termo_retirada_condicional'
   | 'autorizacao_lgpd_whatsapp'
-  | 'politica_troca_boutique';
+  | 'politica_troca_boutique'
+  | 'termo_direito_imagem';
 
 export interface BoutiqueLegalTerm {
   id: string;

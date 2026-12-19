@@ -15,6 +15,7 @@ export const NAV_SECTIONS: NavSection[] = [
     title: 'PAINEL EXECUTIVO',
     items: [
       { id: 'overview', label: 'Visão Geral' },
+      { id: 'sales_receipts', label: 'Vendas & Recebimentos' },
       { id: 'annual_reports', label: 'Relatórios Anuais', ownerOnly: true },
     ],
   },

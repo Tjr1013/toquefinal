@@ -1,16 +1,18 @@
 import React from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
+
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+  sectionLabel?: string;
+}
 
 interface State {
   hasError: boolean;
   errorMessage: string;
 }
 
-export class ErrorBoundary extends React.Component<
-  { children: React.ReactNode },
-  State
-> {
-  constructor(props: { children: React.ReactNode }) {
+export class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
+  constructor(props: ErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, errorMessage: '' };
   }
@@ -21,6 +23,18 @@ export class ErrorBoundary extends React.Component<
       errorMessage: error.message || 'Erro inesperado ao carregar o painel.',
     };
   }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error(
+      `[ErrorBoundary${this.props.sectionLabel ? ` · ${this.props.sectionLabel}` : ''}]`,
+      error,
+      info.componentStack
+    );
+  }
+
+  private handleReset = () => {
+    this.setState({ hasError: false, errorMessage: '' });
+  };
 
   render() {
     if (this.state.hasError) {
@@ -34,26 +48,53 @@ export class ErrorBoundary extends React.Component<
         friendly = this.state.errorMessage;
       }
 
+      const isSection = Boolean(this.props.sectionLabel);
       return (
-        <div className="min-h-screen bg-[#09090B] flex items-center justify-center p-6 text-zinc-100">
-          <div className="max-w-md w-full bg-[#111114] border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+        <div
+          className={
+            isSection
+              ? 'w-full rounded-2xl border border-red-500/40 bg-[#111114] p-6 text-zinc-100 shadow-2xl'
+              : 'min-h-screen bg-[#09090B] flex items-center justify-center p-6 text-zinc-100'
+          }
+        >
+          <div
+            className={
+              isSection
+                ? 'max-w-xl space-y-4'
+                : 'max-w-md w-full bg-[#111114] border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4'
+            }
+          >
             <div className="w-11 h-11 rounded-xl bg-red-950/60 border border-red-800/60 flex items-center justify-center text-red-500">
               <AlertTriangle className="w-5 h-5" />
             </div>
             <div className="space-y-1.5">
               <h2 className="font-display text-lg font-bold text-white">
-                Falha ao processar solicitação
+                {isSection
+                  ? `Não foi possível renderizar "${this.props.sectionLabel}"`
+                  : 'Falha ao processar solicitação'}
               </h2>
               <p className="text-sm text-zinc-400 leading-relaxed">{friendly}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Recarregar Gestão Toque Final
-            </button>
+            <div className="flex flex-wrap gap-2.5">
+              {isSection && (
+                <button
+                  type="button"
+                  onClick={this.handleReset}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  Tentar novamente
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Recarregar Gestão Toque Final
+              </button>
+            </div>
           </div>
         </div>
       );

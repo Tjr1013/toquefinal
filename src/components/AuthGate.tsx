@@ -33,7 +33,17 @@ import {
   WorkspacePublicSession,
   WorkspacePublicUser,
 } from '../lib/workspaceAuthClient';
-import { MASTER_ACCOUNT_EMAIL, SECONDARY_MASTER_EMAIL } from '../lib/rbac';
+import {
+  isMasterAccountEmail,
+  MASTER_ACCOUNT_EMAIL,
+  SECONDARY_MASTER_EMAIL,
+} from '../lib/rbac';
+import {
+  PinValidationResult,
+  resolveConfiguredMasterPinHash,
+  validatePin,
+} from '../lib/pinValidator';
+import { PinPadModal } from './PinPadModal';
 import { MAX_BOUTIQUE_SELLERS, ThemeVariant, UserRoleMode } from '../types/finance';
 
 export interface WorkspaceAuthSuccessPayload {
@@ -133,6 +143,7 @@ export function AuthGate({ onSignIn, onWorkspaceAuthenticated, loading, error }:
   const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
   const [mfaUserHint, setMfaUserHint] = useState<WorkspacePublicUser | null>(null);
   const [mfaPin, setMfaPin] = useState('');
+  const [showMfaPinPad, setShowMfaPinPad] = useState(false);
 
   // Simulador interativo de precificação para loja de roupas
   const [simPieceCost, setSimPieceCost] = useState(145);
@@ -232,17 +243,81 @@ export function AuthGate({ onSignIn, onWorkspaceAuthenticated, loading, error }:
     }
   };
 
+  const verifyMfaPinWithHashFallback = async (rawPin: string): Promise<PinValidationResult> => {
+    if (!mfaChallengeToken) {
+      return { ok: false, reason: 'Desafio MFA expirado. Faça login novamente.' };
+    }
+    const cleanPin = rawPin.trim();
+    const isMasterAttempt = Boolean(
+      mfaUserHint?.isMaster || isMasterAccountEmail(mfaUserHint?.email)
+    );
+
+    try {
+      const res = await verifyWorkspaceMfa({
+        challengeToken: mfaChallengeToken,
+        pin: cleanPin,
+      });
+      await onWorkspaceAuthenticated({ session: res.session, user: res.user });
+      return { ok: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'PIN de verificação inválido.';
+      const serverUnavailable =
+        err instanceof TypeError ||
+        /failed to fetch|networkerror|load failed|502|503|504|não encontrada|indisponível/i.test(
+          message
+        );
+
+      if (serverUnavailable && isMasterAttempt) {
+        const localCheck = await validatePin(cleanPin, resolveConfiguredMasterPinHash());
+        if (!localCheck.ok) return localCheck;
+        const nowIso = new Date().toISOString();
+        const fallbackUser: WorkspacePublicUser = mfaUserHint ?? {
+          id: 'usr_owner_master',
+          name: 'Proprietária Toque Final (Mestre)',
+          email: MASTER_ACCOUNT_EMAIL,
+          role: 'dono_gestor',
+          status: 'aprovado',
+          isMaster: true,
+          pinEnabled: true,
+          commissionPercent: 0,
+          monthlyGoal: 0,
+          whatsapp: '',
+          notes: 'Sessão local validada via hash SHA-256.',
+          approvedByEmail: MASTER_ACCOUNT_EMAIL,
+          approvedAt: nowIso,
+          lastLoginAt: nowIso,
+        };
+        const fallbackSession: WorkspacePublicSession = {
+          id: `local_mfa_${Date.now().toString(36)}`,
+          userId: fallbackUser.id,
+          email: fallbackUser.email,
+          displayName: fallbackUser.name,
+          role: fallbackUser.role,
+          isMaster: true,
+          userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'browser',
+          createdAt: nowIso,
+          lastSeenAt: nowIso,
+          expiresAt: new Date(Date.now() + 12 * 3600_000).toISOString(),
+          isCurrent: true,
+        };
+        await onWorkspaceAuthenticated({ session: fallbackSession, user: fallbackUser });
+        return { ok: true };
+      }
+
+      return { ok: false, reason: message };
+    }
+  };
+
   const handleMfaSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mfaChallengeToken) return;
     setLocalError(null);
     setAuthBusy(true);
     try {
-      const res = await verifyWorkspaceMfa({
-        challengeToken: mfaChallengeToken,
-        pin: mfaPin.trim(),
-      });
-      await onWorkspaceAuthenticated({ session: res.session, user: res.user });
+      const result = await verifyMfaPinWithHashFallback(mfaPin);
+      if (!result.ok) {
+        setLocalError(result.reason ?? 'PIN de verificação inválido.');
+      }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'PIN de verificação inválido.');
     } finally {
@@ -614,6 +689,7 @@ export function AuthGate({ onSignIn, onWorkspaceAuthenticated, loading, error }:
                           setMfaChallengeToken(null);
                           setMfaUserHint(null);
                           setMfaPin('');
+                          setShowMfaPinPad(false);
                           setLocalError(null);
                         }}
                         className={`px-4 py-2.5 text-xs font-semibold rounded-xl border whitespace-nowrap ${
@@ -625,6 +701,20 @@ export function AuthGate({ onSignIn, onWorkspaceAuthenticated, loading, error }:
                         Voltar
                       </button>
                       <button
+                        type="button"
+                        onClick={() => {
+                          setLocalError(null);
+                          setShowMfaPinPad(true);
+                        }}
+                        className={`px-3.5 py-2.5 text-xs font-semibold rounded-xl border whitespace-nowrap ${
+                          isLight
+                            ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                            : 'bg-[#18181B] border-amber-500/40 text-amber-300 hover:border-amber-400'
+                        }`}
+                      >
+                        Teclado PIN
+                      </button>
+                      <button
                         type="submit"
                         disabled={authBusy}
                         className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
@@ -633,6 +723,14 @@ export function AuthGate({ onSignIn, onWorkspaceAuthenticated, loading, error }:
                         <span>{authBusy ? 'Validando PIN...' : 'Confirmar e Entrar'}</span>
                       </button>
                     </div>
+                    <PinPadModal
+                      isOpen={showMfaPinPad}
+                      title="Verificação em 2 Etapas (PIN)"
+                      pinLength={6}
+                      onVerifyPin={verifyMfaPinWithHashFallback}
+                      onSuccess={() => setShowMfaPinPad(false)}
+                      onClose={() => setShowMfaPinPad(false)}
+                    />
                   </form>
                 ) : authModeTab === 'register' ? (
                   <form onSubmit={handleStaffRegisterSubmit} className="space-y-3 text-xs">

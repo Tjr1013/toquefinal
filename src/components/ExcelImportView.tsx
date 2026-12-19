@@ -32,9 +32,11 @@ import {
   buildImportPreviewProducts,
   buildImportPreviewSellers,
   buildImportPreviewTransactions,
+  detectImportModeFromSheet,
   downloadExcelTemplate,
   LoadedWorkbook,
   readSpreadsheetFile,
+  validateSpreadsheetRows,
 } from '../lib/excelEngine';
 import { formatCurrencyBRL, formatDateBR } from '../lib/financeEngine';
 
@@ -88,8 +90,8 @@ const DESTINATION_TABS: {
   },
   {
     mode: 'appointments',
-    tabLabel: 'Atendimentos VIP',
-    desc: 'Agenda de consultoria',
+    tabLabel: 'Agenda / Histórico',
+    desc: 'Consultorias e retornos',
     icon: <CalendarClock className="w-4 h-4 text-amber-400" />,
   },
   {
@@ -117,6 +119,7 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
   const [mapping, setMapping] = useState<ExcelColumnMapping | null>(null);
   const [targetAccountId, setTargetAccountId] = useState<string>(accounts[0]?.id ?? '');
   const [importing, setImporting] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -134,7 +137,10 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
       setWorkbook(loaded);
       setSelectedSheet(firstSheet);
       if (firstSheet && loaded.sheets[firstSheet]) {
-        setMapping(autoDetectMapping(loaded.sheets[firstSheet].headers));
+        const sheet = loaded.sheets[firstSheet];
+        const detectedMode = detectImportModeFromSheet(firstSheet, sheet.headers);
+        setMode(detectedMode);
+        setMapping(autoDetectMapping(sheet.headers));
       }
     } catch (err) {
       setErrorMsg(
@@ -148,7 +154,9 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
   const handleSheetChange = (sheetName: string) => {
     setSelectedSheet(sheetName);
     if (workbook?.sheets[sheetName]) {
-      setMapping(autoDetectMapping(workbook.sheets[sheetName].headers));
+      const sheet = workbook.sheets[sheetName];
+      setMode(detectImportModeFromSheet(sheetName, sheet.headers));
+      setMapping(autoDetectMapping(sheet.headers));
     }
   };
 
@@ -196,6 +204,57 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
     [notePreviews]
   );
 
+  const validationIssues = useMemo(() => {
+    if (!mapping || rows.length === 0) return [];
+    return validateSpreadsheetRows(rows, mapping, mode);
+  }, [rows, mapping, mode]);
+
+  const duplicateCountInPreview = useMemo(() => {
+    const countDups = (vals: string[]) => {
+      const seen = new Set<string>();
+      let dups = 0;
+      vals.forEach((v) => {
+        const clean = v.trim().toLowerCase();
+        if (!clean) return;
+        if (seen.has(clean)) dups += 1;
+        else seen.add(clean);
+      });
+      return dups;
+    };
+    if (mode === 'products') {
+      return countDups(productPreviews.map((p) => p.sku)) + countDups(productPreviews.map((p) => p.barcode));
+    }
+    if (mode === 'clients') {
+      return (
+        countDups(clientPreviews.map((c) => c.cpfCnpj.replace(/\D/g, ''))) +
+        countDups(clientPreviews.map((c) => c.whatsapp.replace(/\D/g, '')))
+      );
+    }
+    return 0;
+  }, [mode, productPreviews, clientPreviews]);
+
+  const handleDownloadValidationErrors = () => {
+    if (validationIssues.length === 0) return;
+    const esc = (v: unknown) => {
+      const raw = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const lines = [
+      ['Linha', 'Motivo', 'Resumo da Linha'].map(esc).join(';'),
+      ...validationIssues.map((it) => [it.rowNumber, it.reason, it.rawSummary].map(esc).join(';')),
+    ];
+    const blob = new Blob(['\uFEFF', lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Erros_Planilha_${selectedSheet || 'importacao'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const activePreviewCount =
     mode === 'transactions'
       ? txPreviews.length
@@ -228,7 +287,7 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
       } else if (mode === 'appointments') {
         if (appointmentPreviews.length === 0) return;
         const count = await onImportAppointments(appointmentPreviews);
-        setResultMsg(`${count} agendamento(s) transferido(s) para Atendimentos & Agenda.`);
+        setResultMsg(`${count} agendamento(s) transferido(s) para Agenda / Histórico.`);
       } else if (mode === 'sellers') {
         if (sellerPreviews.length === 0) return;
         const count = await onImportSellers(sellerPreviews);
@@ -266,15 +325,19 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
       : mode === 'products'
         ? [
             { key: 'prodName', label: 'Nome da Peça *' },
+            { key: 'prodBrand', label: 'Marca / Grife' },
+            { key: 'prodCollection', label: 'Coleção' },
+            { key: 'prodSeason', label: 'Estação' },
             { key: 'prodBarcode', label: 'Código de Barras (EAN)' },
             { key: 'prodSku', label: 'SKU / Referência' },
-            { key: 'prodCategory', label: 'Categoria / Coleção' },
+            { key: 'prodCategory', label: 'Categoria' },
             { key: 'prodSize', label: 'Tamanho' },
             { key: 'prodColor', label: 'Cor' },
             { key: 'prodCostPrice', label: 'Preço de Custo (R$)' },
             { key: 'prodSalePrice', label: 'Preço de Venda (R$) *' },
             { key: 'prodStockQty', label: 'Qtd em Estoque' },
-            { key: 'prodSupplier', label: 'Fornecedor / Marca' },
+            { key: 'prodMinStockQty', label: 'Estoque Mínimo' },
+            { key: 'prodSupplier', label: 'Fornecedor' },
           ]
         : mode === 'clients'
           ? [
@@ -374,21 +437,70 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
           </div>
         </div>
 
-        <label className="mt-5 flex flex-col items-center justify-center border-2 border-dashed border-zinc-700 hover:border-amber-400 rounded-xl px-6 py-8 cursor-pointer bg-[#18181B]/60 transition-colors">
+        <label
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            const dropped = e.dataTransfer.files?.[0];
+            if (dropped) void handleFileChange(dropped);
+          }}
+          className={`mt-5 flex flex-col items-center justify-center border-2 border-dashed rounded-xl px-6 py-8 cursor-pointer transition-all ${
+            dragging
+              ? 'border-amber-400 bg-amber-500/10 scale-[1.005]'
+              : 'border-zinc-700 hover:border-amber-400 bg-[#18181B]/60'
+          }`}
+        >
           <Upload className="w-7 h-7 text-amber-400 mb-2" />
           <span className="text-sm font-semibold text-white">
-            {workbook ? `Arquivo carregado: ${workbook.fileName}` : '2. Clique para selecionar sua planilha Excel (.xlsx, .xls, .csv)'}
+            {workbook
+              ? `Arquivo carregado: ${workbook.fileName}`
+              : '2. Arraste sua planilha aqui ou clique para selecionar (.xlsx, .xls, .csv)'}
           </span>
-          <span className="text-xs text-zinc-400 mt-1">
-            Mapeia automaticamente Promissórias, Clientes, Peças c/ Código de Barras, Contas, Atendimentos e até 5 Vendedoras
+          <span className="text-xs text-zinc-400 mt-1 text-center">
+            Detecta automaticamente separador CSV (; ou ,), pula linhas de título vazias, reconhece marcas/EAN-13 e valida cada linha antes de gravar
           </span>
           <input
             type="file"
             accept=".xlsx,.xls,.csv"
-            onChange={(e) => void handleFileChange(e.target.files?.[0])}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              void handleFileChange(file);
+            }}
             className="hidden"
           />
         </label>
+        {workbook && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+            <span>
+              Planilha ativa: <strong className="text-zinc-200">{workbook.fileName}</strong>
+              {typeof activeSheetData?.detectedHeaderRowIndex === 'number' &&
+                activeSheetData.detectedHeaderRowIndex > 0 && (
+                  <span className="ml-2 text-amber-300">
+                    · Cabeçalho detectado automaticamente na linha {activeSheetData.detectedHeaderRowIndex + 1}
+                  </span>
+                )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setWorkbook(null);
+                setSelectedSheet('');
+                setMapping(null);
+                setErrorMsg(null);
+                setResultMsg(null);
+              }}
+              className="text-zinc-400 hover:text-red-300 font-semibold underline underline-offset-2"
+            >
+              Limpar arquivo carregado
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="mt-4 p-3 rounded-lg border border-red-800 bg-red-950/60 text-xs text-red-200">
@@ -434,7 +546,7 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
                 <option value="clients">Clientes &amp; Fichas de Cadastro</option>
                 <option value="products">Catálogo &amp; Código de Barras</option>
                 <option value="transactions">Contas &amp; DRE</option>
-                <option value="appointments">Atendimentos &amp; Agenda</option>
+                <option value="appointments">Agenda / Histórico</option>
                 <option value="sellers">Equipe de Vendedoras &amp; Metas</option>
               </select>
             </div>
@@ -458,9 +570,18 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold text-zinc-300 mb-3">
-              3. Mapeamento de Colunas Detectado (Ajuste se necessário)
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="text-xs font-semibold text-zinc-300">
+                3. Mapeamento de Colunas Detectado (Ajuste se necessário)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMapping(autoDetectMapping(headers))}
+                className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2"
+              >
+                Re-detectar colunas automaticamente
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {mappingFields.map((field) => (
                 <div key={field.key}>
@@ -505,6 +626,15 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
                   </span>
                 </>
               )}
+              {duplicateCountInPreview > 0 && (
+                <>
+                  <span className="text-zinc-600">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {duplicateCountInPreview} possível(is) duplicidade(s) na planilha
+                  </span>
+                </>
+              )}
             </div>
 
             <button
@@ -517,6 +647,35 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {validationIssues.length > 0 && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
+                  <AlertTriangle className="w-4 h-4" />
+                  {validationIssues.length} linha(s) ignorada(s) por dados ausentes ou inválidos (não travarão a importação)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDownloadValidationErrors}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#18181B] border border-amber-500/40 text-amber-300 hover:border-amber-300 rounded-lg"
+                >
+                  <Download className="w-3 h-3" />
+                  Baixar Relatório de Erros (.csv)
+                </button>
+              </div>
+              <ul className="max-h-28 overflow-y-auto space-y-0.5 text-[11px] text-amber-200/80 pl-1">
+                {validationIssues.slice(0, 10).map((it) => (
+                  <li key={`${it.rowNumber}-${it.reason}`}>
+                    • Linha {it.rowNumber}: <strong>{it.reason}</strong> {it.rawSummary ? `(${it.rawSummary})` : ''}
+                  </li>
+                ))}
+                {validationIssues.length > 10 && (
+                  <li className="text-amber-300">... e mais {validationIssues.length - 10} linha(s) no CSV de erros.</li>
+                )}
+              </ul>
+            </div>
+          )}
 
           {/* Live Preview Table */}
           <div className="overflow-x-auto border border-zinc-800 rounded-lg">
@@ -582,7 +741,7 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-zinc-800 bg-[#141418] text-zinc-400">
-                    <th className="py-2.5 px-3">SKU</th>
+                    <th className="py-2.5 px-3">Marca · SKU</th>
                     <th className="py-2.5 px-3">Código de Barras</th>
                     <th className="py-2.5 px-3">Peça</th>
                     <th className="py-2.5 px-3">Categoria · Tam · Cor</th>
@@ -594,7 +753,10 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
                 <tbody className="divide-y divide-zinc-800/70">
                   {productPreviews.slice(0, 25).map((p) => (
                     <tr key={p.tempId} className="hover:bg-zinc-900/50">
-                      <td className="py-2 px-3 font-mono text-zinc-400">{p.sku}</td>
+                      <td className="py-2 px-3">
+                        <div className="text-[10px] font-semibold text-amber-400">{p.brand || p.supplier}</div>
+                        <div className="font-mono text-zinc-400">{p.sku}</div>
+                      </td>
                       <td className="py-2 px-3 font-mono text-amber-400">{p.barcode}</td>
                       <td className="py-2 px-3 font-medium text-white">{p.name}</td>
                       <td className="py-2 px-3 text-zinc-400">{[p.category, p.size, p.color].filter(Boolean).join(' · ')}</td>
@@ -682,6 +844,12 @@ export const ExcelImportView: React.FC<ExcelImportViewProps> = ({
               </table>
             )}
           </div>
+          {activePreviewCount > 25 && (
+            <p className="text-[11px] text-zinc-400 text-right">
+              Exibindo prévia das primeiras 25 de{' '}
+              <strong className="text-amber-300">{activePreviewCount}</strong> linhas válidas — todas serão convertidas e gravadas ao confirmar.
+            </p>
+          )}
         </div>
       )}
     </div>

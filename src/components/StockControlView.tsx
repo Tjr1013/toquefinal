@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
+import * as XLSX from '@e965/xlsx';
 import {
   AlertTriangle,
   ArrowDownUp,
   BookmarkCheck,
   Boxes,
   ClipboardCheck,
+  Download,
   FileDown,
   FileSpreadsheet,
+  FilterX,
   Layers,
   LoaderCircle,
   Minus,
@@ -16,7 +19,9 @@ import {
   ScanBarcode,
   Search,
   Sparkles,
+  Tag,
   Truck,
+  X,
 } from 'lucide-react';
 import {
   Bar,
@@ -80,6 +85,7 @@ interface StockControlViewProps {
   physicalCounts?: PhysicalCountSession[];
   businessName?: string;
   onAdjustStock: (product: BoutiqueProduct, delta: number, reason: string) => Promise<void>;
+  onCreateProduct?: (input: Omit<BoutiqueProduct, 'id' | 'ownerId'>) => Promise<void>;
   onOpenBarcodeLookup: () => void;
   onOpenImportProducts: () => void;
   onCreateSupplier?: (input: Omit<SupplierRecord, 'id' | 'ownerId' | 'createdAt'>) => Promise<void>;
@@ -136,6 +142,22 @@ const MOVEMENT_LABELS: Record<StockMovementType, string> = {
   consignacao: 'Consignado',
 };
 
+const generateEan13 = (): string => {
+  const base = `789${Math.floor(100000000 + Math.random() * 899999999)}`.slice(0, 12);
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    sum += Number(base[i]) * (i % 2 === 0 ? 1 : 3);
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return `${base}${check}`;
+};
+
+const safeCsvCell = (v: unknown): string => {
+  const raw = String(v ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replaceAll('"', '""')}"`;
+};
+
 export const StockControlView: React.FC<StockControlViewProps> = ({
   products,
   inventoryMetrics,
@@ -155,6 +177,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
   physicalCounts = [],
   businessName = 'Toque Final Boutique',
   onAdjustStock,
+  onCreateProduct,
   onOpenBarcodeLookup,
   onOpenImportProducts,
   onCreateSupplier,
@@ -172,10 +195,34 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'todos' | StockControlRow['stockStatus']>('todos');
   const [categoryFilter, setCategoryFilter] = useState('Todas');
   const [brandFilter, setBrandFilter] = useState('Todas');
+  const [sizeFilter, setSizeFilter] = useState('Todos');
+  const [collectionFilter, setCollectionFilter] = useState('Todas');
+  const [brandSelectorQuery, setBrandSelectorQuery] = useState('');
+  const [categorySelectorQuery, setCategorySelectorQuery] = useState('');
+  const [selectorSort, setSelectorSort] = useState<'units' | 'retail' | 'alerts' | 'alpha'>('units');
   const [activeSubView, setActiveSubView] = useState<
     'estoque' | 'grade_abc' | 'movimentacoes' | 'compras' | 'inventario' | 'reservas_kits'
   >('estoque');
   const [page, setPage] = useState(1);
+
+  // Add new product modal state
+  const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [newProdError, setNewProdError] = useState<string | null>(null);
+  const [npName, setNpName] = useState('');
+  const [npSku, setNpSku] = useState('');
+  const [npBarcode, setNpBarcode] = useState('');
+  const [npBrand, setNpBrand] = useState('');
+  const [npCollection, setNpCollection] = useState('Essencial');
+  const [npSeason, setNpSeason] = useState('Atemporal');
+  const [npCategory, setNpCategory] = useState('Vestidos');
+  const [npSize, setNpSize] = useState('M');
+  const [npColor, setNpColor] = useState('');
+  const [npSupplier, setNpSupplier] = useState('');
+  const [npCostPrice, setNpCostPrice] = useState('');
+  const [npSalePrice, setNpSalePrice] = useState('');
+  const [npStockQty, setNpStockQty] = useState('1');
+  const [npMinStockQty, setNpMinStockQty] = useState('2');
   const [adjustmentReason, setAdjustmentReason] = useState('');
   const [adjustingProductId, setAdjustingProductId] = useState<string | null>(null);
   const [stockAdjustError, setStockAdjustError] = useState<string | null>(null);
@@ -242,15 +289,150 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
   const brands = useMemo(() => {
     const set = new Set<string>(['Todas']);
     products.forEach((p) => {
-      const b = (p.brand || p.supplier || '').trim();
+      const b = (p.brand || p.supplier || 'Toque Final').trim();
       if (b) set.add(b);
     });
+    return Array.from(set).sort((a, b) => (a === 'Todas' ? -1 : b === 'Todas' ? 1 : a.localeCompare(b)));
+  }, [products]);
+
+  const sizes = useMemo(() => {
+    const set = new Set<string>(['Todos']);
+    products.forEach((p) => {
+      if (p.size?.trim()) set.add(p.size.trim());
+    });
     return Array.from(set);
+  }, [products]);
+
+  const collections = useMemo(() => {
+    const set = new Set<string>(['Todas']);
+    products.forEach((p) => {
+      const c = (p.collection || 'Essencial').trim();
+      if (c) set.add(c);
+    });
+    return Array.from(set);
+  }, [products]);
+
+  const brandSummary = useMemo(() => {
+    const map = new Map<string, { brand: string; skuCount: number; units: number; costValue: number; retailValue: number }>();
+    products.forEach((p) => {
+      const brand = (p.brand || p.supplier || 'Toque Final').trim();
+      const prev = map.get(brand) || { brand, skuCount: 0, units: 0, costValue: 0, retailValue: 0 };
+      const unitCost = p.avgCostPrice ?? p.costPrice ?? 0;
+      prev.skuCount += 1;
+      prev.units += p.stockQty || 0;
+      prev.costValue += (p.stockQty || 0) * unitCost;
+      prev.retailValue += (p.stockQty || 0) * (p.salePrice || 0);
+      map.set(brand, prev);
+    });
+    return Array.from(map.values())
+      .map((entry) => ({
+        ...entry,
+        costValue: Number(entry.costValue.toFixed(2)),
+        retailValue: Number(entry.retailValue.toFixed(2)),
+      }))
+      .sort((a, b) => b.retailValue - a.retailValue);
   }, [products]);
 
   const categorySummary = useMemo(
     () => computeCategoryInventorySummary(products),
     [products]
+  );
+
+  const baseMatchesWithoutBrandOrCategory = (
+    row: StockControlRow,
+    opts: { ignoreBrand?: boolean; ignoreCategory?: boolean }
+  ) => {
+    if (statusFilter !== 'todos' && row.stockStatus !== statusFilter) return false;
+    if (!opts.ignoreCategory && categoryFilter !== 'Todas' && row.product.category !== categoryFilter) return false;
+    const rowBrand = (row.product.brand || row.product.supplier || 'Toque Final').trim();
+    if (!opts.ignoreBrand && brandFilter !== 'Todas' && rowBrand !== brandFilter) return false;
+    if (sizeFilter !== 'Todos' && (row.product.size || '').trim() !== sizeFilter) return false;
+    const rowCollection = (row.product.collection || 'Essencial').trim();
+    if (collectionFilter !== 'Todas' && rowCollection !== collectionFilter) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      row.product.name.toLowerCase().includes(q) ||
+      row.product.sku.toLowerCase().includes(q) ||
+      (row.product.barcode || '').toLowerCase().includes(q) ||
+      (row.product.brand || '').toLowerCase().includes(q) ||
+      (row.product.collection || '').toLowerCase().includes(q) ||
+      (row.product.color || '').toLowerCase().includes(q) ||
+      row.product.supplier.toLowerCase().includes(q)
+    );
+  };
+
+  const liveBrandCards = useMemo(() => {
+    const map = new Map<
+      string,
+      { label: string; skuCount: number; units: number; alerts: number; retailValue: number }
+    >();
+    products.forEach((p) => {
+      const label = (p.brand || p.supplier || 'Toque Final').trim();
+      if (!map.has(label)) map.set(label, { label, skuCount: 0, units: 0, alerts: 0, retailValue: 0 });
+    });
+    stockRows.forEach((row) => {
+      if (!baseMatchesWithoutBrandOrCategory(row, { ignoreBrand: true })) return;
+      const label = (row.product.brand || row.product.supplier || 'Toque Final').trim();
+      const entry = map.get(label) || { label, skuCount: 0, units: 0, alerts: 0, retailValue: 0 };
+      entry.skuCount += 1;
+      entry.units += row.product.stockQty || 0;
+      if (row.stockStatus === 'esgotado' || row.stockStatus === 'critico' || row.stockStatus === 'baixo') {
+        entry.alerts += 1;
+      }
+      entry.retailValue += (row.product.stockQty || 0) * (row.product.salePrice || 0);
+      map.set(label, entry);
+    });
+    const q = brandSelectorQuery.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((item) => !q || item.label.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (selectorSort === 'alpha') return a.label.localeCompare(b.label);
+        if (selectorSort === 'retail') return b.retailValue - a.retailValue;
+        if (selectorSort === 'alerts') return b.alerts - a.alerts || b.units - a.units;
+        return b.units - a.units || b.retailValue - a.retailValue;
+      });
+  }, [products, stockRows, categoryFilter, sizeFilter, collectionFilter, statusFilter, search, brandSelectorQuery, selectorSort]);
+
+  const liveCategoryCards = useMemo(() => {
+    const map = new Map<
+      string,
+      { label: string; skuCount: number; units: number; alerts: number; retailValue: number }
+    >();
+    products.forEach((p) => {
+      const label = (p.category || 'Sem Categoria').trim();
+      if (!map.has(label)) map.set(label, { label, skuCount: 0, units: 0, alerts: 0, retailValue: 0 });
+    });
+    stockRows.forEach((row) => {
+      if (!baseMatchesWithoutBrandOrCategory(row, { ignoreCategory: true })) return;
+      const label = (row.product.category || 'Sem Categoria').trim();
+      const entry = map.get(label) || { label, skuCount: 0, units: 0, alerts: 0, retailValue: 0 };
+      entry.skuCount += 1;
+      entry.units += row.product.stockQty || 0;
+      if (row.stockStatus === 'esgotado' || row.stockStatus === 'critico' || row.stockStatus === 'baixo') {
+        entry.alerts += 1;
+      }
+      entry.retailValue += (row.product.stockQty || 0) * (row.product.salePrice || 0);
+      map.set(label, entry);
+    });
+    const q = categorySelectorQuery.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((item) => !q || item.label.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (selectorSort === 'alpha') return a.label.localeCompare(b.label);
+        if (selectorSort === 'retail') return b.retailValue - a.retailValue;
+        if (selectorSort === 'alerts') return b.alerts - a.alerts || b.units - a.units;
+        return b.units - a.units || b.retailValue - a.retailValue;
+      });
+  }, [products, stockRows, brandFilter, sizeFilter, collectionFilter, statusFilter, search, categorySelectorQuery, selectorSort]);
+
+  const maxBrandUnits = useMemo(
+    () => Math.max(1, ...liveBrandCards.map((b) => b.units)),
+    [liveBrandCards]
+  );
+  const maxCategoryUnits = useMemo(
+    () => Math.max(1, ...liveCategoryCards.map((c) => c.units)),
+    [liveCategoryCards]
   );
 
   const filteredRows = useMemo(() => {
@@ -260,6 +442,9 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
       if (categoryFilter !== 'Todas' && row.product.category !== categoryFilter) return false;
       const rowBrand = (row.product.brand || row.product.supplier || 'Toque Final').trim();
       if (brandFilter !== 'Todas' && rowBrand !== brandFilter) return false;
+      if (sizeFilter !== 'Todos' && (row.product.size || '').trim() !== sizeFilter) return false;
+      const rowCollection = (row.product.collection || 'Essencial').trim();
+      if (collectionFilter !== 'Todas' && rowCollection !== collectionFilter) return false;
       if (!q) return true;
       return (
         row.product.name.toLowerCase().includes(q) ||
@@ -267,10 +452,211 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
         (row.product.barcode || '').toLowerCase().includes(q) ||
         (row.product.brand || '').toLowerCase().includes(q) ||
         (row.product.collection || '').toLowerCase().includes(q) ||
+        (row.product.color || '').toLowerCase().includes(q) ||
         row.product.supplier.toLowerCase().includes(q)
       );
     });
-  }, [stockRows, statusFilter, categoryFilter, brandFilter, search]);
+  }, [stockRows, statusFilter, categoryFilter, brandFilter, sizeFilter, collectionFilter, search]);
+
+  const filteredTotals = useMemo(() => {
+    let units = 0;
+    let reserved = 0;
+    let available = 0;
+    let retailValue = 0;
+    let costValue = 0;
+    filteredRows.forEach((r) => {
+      const avail = computeProductAvailableStock(r.product, reservations);
+      units += avail.physicalQty;
+      reserved += avail.reservedQty;
+      available += avail.availableQty;
+      retailValue += avail.physicalQty * (r.product.salePrice || 0);
+      costValue += avail.physicalQty * (r.product.avgCostPrice ?? r.product.costPrice ?? 0);
+    });
+    return { units, reserved, available, retailValue, costValue };
+  }, [filteredRows, reservations]);
+
+  const hasActiveFilters =
+    statusFilter !== 'todos' ||
+    categoryFilter !== 'Todas' ||
+    brandFilter !== 'Todas' ||
+    sizeFilter !== 'Todos' ||
+    collectionFilter !== 'Todas' ||
+    search.trim().length > 0;
+
+  const clearAllFilters = () => {
+    setStatusFilter('todos');
+    setCategoryFilter('Todas');
+    setBrandFilter('Todas');
+    setSizeFilter('Todos');
+    setCollectionFilter('Todas');
+    setSearch('');
+    setPage(1);
+  };
+
+  const handleOpenAddProduct = () => {
+    setNewProdError(null);
+    const nextNum = String(products.length + 1).padStart(3, '0');
+    setNpSku(`TF-${nextNum}`);
+    setNpBarcode(generateEan13());
+    setNpName('');
+    setNpBrand(brandFilter !== 'Todas' ? brandFilter : '');
+    setNpCollection(collectionFilter !== 'Todas' ? collectionFilter : 'Essencial');
+    setNpSeason('Atemporal');
+    setNpCategory(categoryFilter !== 'Todas' ? categoryFilter : 'Vestidos');
+    setNpSize(sizeFilter !== 'Todos' ? sizeFilter : 'M');
+    setNpColor('');
+    setNpSupplier(suppliers[0]?.name || '');
+    setNpCostPrice('');
+    setNpSalePrice('');
+    setNpStockQty('1');
+    setNpMinStockQty('2');
+    setIsAddProductOpen(true);
+  };
+
+  const handleSubmitNewProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateProduct) return;
+    const name = npName.trim();
+    const sku = npSku.trim().toUpperCase();
+    const salePrice = Number(npSalePrice.replace(',', '.'));
+    const costPrice = canViewCostData ? Math.max(0, Number(npCostPrice.replace(',', '.')) || 0) : 0;
+    const stockQty = Math.max(0, Math.round(Number(npStockQty) || 0));
+    const minStockQty = Math.max(0, Math.round(Number(npMinStockQty) || 1));
+
+    if (!name || name.length < 2) {
+      setNewProdError('Informe o nome da peça (mínimo 2 caracteres).');
+      return;
+    }
+    if (!sku) {
+      setNewProdError('Informe um código SKU único.');
+      return;
+    }
+    if (!Number.isFinite(salePrice) || salePrice <= 0) {
+      setNewProdError('Informe um preço de venda maior que zero.');
+      return;
+    }
+
+    setSavingProduct(true);
+    setNewProdError(null);
+    try {
+      await onCreateProduct({
+        name,
+        sku,
+        barcode: npBarcode.trim() || generateEan13(),
+        brand: npBrand.trim() || 'Toque Final',
+        collection: npCollection.trim() || 'Essencial',
+        season: npSeason.trim() || 'Atemporal',
+        category: npCategory.trim() || 'Vestidos',
+        size: npSize.trim() || 'U',
+        color: npColor.trim() || 'Única',
+        supplier: npSupplier.trim() || npBrand.trim() || 'Fornecedor Geral',
+        costPrice,
+        avgCostPrice: costPrice,
+        salePrice,
+        stockQty,
+        minStockQty,
+        lastPurchaseDate: todayISO(),
+      });
+      setIsAddProductOpen(false);
+      setFeedback(`Peça "${name}" (${sku}) adicionada ao estoque com sucesso.`);
+    } catch (error) {
+      setNewProdError(getUserFacingErrorMessage(error, 'Não foi possível cadastrar a peça.'));
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  const handleExportStockCsv = () => {
+    const headers = [
+      'Marca',
+      'Coleção',
+      'Peça',
+      'SKU',
+      'EAN-13',
+      'Categoria',
+      'Tamanho',
+      'Cor',
+      'Fornecedor',
+      'Estoque Físico',
+      'Reservado',
+      'Disponível',
+      'Mínimo',
+      'Status',
+      ...(canViewCostData ? ['Custo Médio (R$)', 'Valor Custo Total (R$)'] : []),
+      'Preço Venda (R$)',
+      'Valor Venda Total (R$)',
+    ];
+    const lines = [headers.map(safeCsvCell).join(';')];
+    filteredRows.forEach((row) => {
+      const avail = computeProductAvailableStock(row.product, reservations);
+      const unitCost = row.product.avgCostPrice ?? row.product.costPrice ?? 0;
+      const cols: (string | number)[] = [
+        row.product.brand || row.product.supplier || 'Toque Final',
+        row.product.collection || 'Essencial',
+        row.product.name,
+        row.product.sku,
+        row.product.barcode || '',
+        row.product.category,
+        row.product.size,
+        row.product.color,
+        row.product.supplier,
+        avail.physicalQty,
+        avail.reservedQty,
+        avail.availableQty,
+        row.product.minStockQty,
+        row.stockStatus,
+        ...(canViewCostData
+          ? [unitCost.toFixed(2).replace('.', ','), (unitCost * avail.physicalQty).toFixed(2).replace('.', ',')]
+          : []),
+        (row.product.salePrice || 0).toFixed(2).replace('.', ','),
+        ((row.product.salePrice || 0) * avail.physicalQty).toFixed(2).replace('.', ','),
+      ];
+      lines.push(cols.map(safeCsvCell).join(';'));
+    });
+    const blob = new Blob(['\uFEFF', lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Estoque_Toque_Final_${todayISO()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setFeedback(`${filteredRows.length} SKU(s) exportado(s) para CSV.`);
+  };
+
+  const handleExportRestockExcel = () => {
+    const data = stockRows
+      .filter((r) => r.deficitQty > 0)
+      .map((r) => {
+        const unitCost = r.product.avgCostPrice ?? r.product.costPrice ?? 0;
+        const suggestedQty = Math.max(2, r.deficitQty);
+        return {
+          Marca: r.product.brand || r.product.supplier || 'Toque Final',
+          SKU: r.product.sku,
+          Peça: r.product.name,
+          Categoria: r.product.category,
+          Tamanho: r.product.size,
+          Cor: r.product.color,
+          'Estoque Atual': r.product.stockQty,
+          'Estoque Mínimo': r.product.minStockQty,
+          'Qtd Sugerida Reposição': suggestedQty,
+          'Custo Unit. (R$)': Number(unitCost.toFixed(2)),
+          'Subtotal Reposição (R$)': Number((unitCost * suggestedQty).toFixed(2)),
+          Fornecedor: r.product.supplier,
+        };
+      });
+    const ws = XLSX.utils.json_to_sheet(data.length > 0 ? data : [{ Status: 'Sem itens em déficit de reposição' }]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Reposicao');
+    XLSX.writeFile(wb, `Pedido_Reposicao_Estoque_${todayISO()}.xlsx`);
+    setFeedback(`Planilha de reposição gerada com ${data.length} SKU(s) prioritário(s).`);
+  };
+
+  const npCostNum = Number(npCostPrice.replace(',', '.')) || 0;
+  const npSaleNum = Number(npSalePrice.replace(',', '.')) || 0;
+  const npMarkupPct = npCostNum > 0 ? ((npSaleNum - npCostNum) / npCostNum) * 100 : 0;
+  const npMarginPct = npSaleNum > 0 ? ((npSaleNum - npCostNum) / npSaleNum) * 100 : 0;
 
   const pageSize = 15;
   const pagedRows = useMemo(
@@ -497,19 +883,47 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canManageProducts && onCreateProduct && (
+            <button
+              type="button"
+              onClick={handleOpenAddProduct}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 rounded-lg whitespace-nowrap transition-colors"
+            >
+              <PackagePlus className="w-3.5 h-3.5" />
+              Adicionar Nova Peça
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenBarcodeLookup}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-300 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-300 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg whitespace-nowrap transition-colors"
           >
             <ScanBarcode className="w-3.5 h-3.5" />
-            Bipar Código de Barras
+            Bipar Código
           </button>
+          <button
+            type="button"
+            onClick={handleExportStockCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-200 bg-emerald-950/50 border border-emerald-500/40 hover:bg-emerald-900/50 rounded-lg whitespace-nowrap transition-colors"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            CSV
+          </button>
+          {canViewCostData && (
+            <button
+              type="button"
+              onClick={handleExportRestockExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-zinc-200 bg-[#18181B] border border-zinc-700 hover:border-amber-400 rounded-lg whitespace-nowrap transition-colors"
+            >
+              <FileDown className="w-3.5 h-3.5 text-amber-400" />
+              Reposição .xlsx
+            </button>
+          )}
           {canManageProducts && (
             <button
               type="button"
               onClick={onOpenImportProducts}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg whitespace-nowrap transition-colors"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               Importar Planilha
@@ -528,8 +942,8 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
       )}
 
       {/* KPIs */}
-      <section className={`grid grid-cols-1 sm:grid-cols-2 ${canViewCostData ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}>
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+      <section className={`grid grid-cols-1 sm:grid-cols-2 ${canViewCostData ? 'xl:grid-cols-3' : 'xl:grid-cols-3'} gap-4`}>
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5 tf-card-lift">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>Saúde da Grade &amp; Arara</span>
             <Boxes className="w-4 h-4 text-emerald-400" />
@@ -538,11 +952,11 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
             {inventoryMetrics.stockHealthPct}%
           </p>
           <p className="text-xs text-zinc-400 mt-1">
-            {inventoryMetrics.totalPiecesInStock} peças · {inventoryMetrics.totalSkus} SKUs · {activeReservationsCount} reserva(s)
+            {inventoryMetrics.totalPiecesInStock} peças · {inventoryMetrics.totalSkus} SKUs · {brandSummary.length} marca(s)
           </p>
         </div>
 
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5 tf-card-lift">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>Rupturas / Estoque Baixo</span>
             <AlertTriangle className="w-4 h-4 text-red-500" />
@@ -551,11 +965,11 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
             {inventoryMetrics.lowStockCount} SKUs
           </p>
           <p className="text-xs text-zinc-400 mt-1">
-            {inventoryMetrics.outOfStockCount} zerado(s) na grade
+            {inventoryMetrics.outOfStockCount} zerado(s) · {activeReservationsCount} reserva(s) ativa(s)
           </p>
         </div>
 
-        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+        <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5 tf-card-lift">
           <div className="flex items-center justify-between text-xs text-zinc-400">
             <span>P.A. &amp; Ticket Médio Loja</span>
             <Sparkles className="w-4 h-4 text-amber-400" />
@@ -569,15 +983,47 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
         </div>
 
         {canViewCostData && (
-          <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
-            <span className="text-xs text-zinc-400">Capital em Custo (CMV)</span>
-            <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
-              {formatCurrencyBRL(inventoryMetrics.inventoryCostValue)}
-            </p>
-            <p className="text-xs text-emerald-400 mt-1">
-              Varejo potencial: {formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}
-            </p>
-          </div>
+          <>
+            <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5 tf-card-lift">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>Capital em Custo (CMV)</span>
+                <Layers className="w-4 h-4 text-zinc-400" />
+              </div>
+              <p className="font-mono tabular-nums text-2xl font-bold text-white mt-2">
+                {formatCurrencyBRL(inventoryMetrics.inventoryCostValue)}
+              </p>
+              <p className="text-xs text-emerald-400 mt-1">
+                Varejo potencial: {formatCurrencyBRL(inventoryMetrics.inventoryRetailValue)}
+              </p>
+            </div>
+
+            <div className="bg-[#111114] border border-amber-500/30 rounded-xl p-5 tf-card-lift">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>Lucro Bruto Potencial</span>
+                <Tag className="w-4 h-4 text-amber-400" />
+              </div>
+              <p className="font-mono tabular-nums text-2xl font-bold text-emerald-400 mt-2">
+                {formatCurrencyBRL(inventoryMetrics.potentialGrossProfit)}
+              </p>
+              <p className="text-xs text-zinc-400 mt-1">
+                Markup: <span className="text-amber-300 font-mono">{formatPercent(inventoryMetrics.averageMarkupPct)}</span> · Margem:{' '}
+                <span className="text-emerald-300 font-mono">{formatPercent(inventoryMetrics.averageGrossMarginPct)}</span>
+              </p>
+            </div>
+
+            <div className="bg-[#111114] border border-red-500/30 rounded-xl p-5 tf-card-lift">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>Custo de Reposição (Déficit)</span>
+                <Truck className="w-4 h-4 text-red-400" />
+              </div>
+              <p className="font-mono tabular-nums text-2xl font-bold text-red-300 mt-2">
+                {formatCurrencyBRL(inventoryMetrics.replenishmentTotalCost)}
+              </p>
+              <p className="text-xs text-zinc-400 mt-1">
+                {deficitRows.length} SKU(s) abaixo do mínimo
+              </p>
+            </div>
+          </>
         )}
       </section>
 
@@ -616,35 +1062,274 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
       {/* TAB 1: Estoque Geral */}
       {activeSubView === 'estoque' && (
         <>
-          <section className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
-            <div className="mb-4">
-              <h3 className="font-display text-base font-semibold text-white">
-                {canViewCostData ? 'Valor de Estoque por Categoria (Custo vs Venda)' : 'Valor de Estoque por Categoria'}
-              </h3>
-              <p className="text-xs text-zinc-400">
-                Concentração de peças e valor potencial em cada categoria da loja
-              </p>
+          <section className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+              <div className="mb-4">
+                <h3 className="font-display text-base font-semibold text-white">
+                  {canViewCostData ? 'Valor por Categoria (Custo vs Venda)' : 'Valor de Estoque por Categoria'}
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Concentração de peças e valor potencial em cada categoria
+                </p>
+              </div>
+              <div className="h-56 w-full">
+                {categorySummary.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={categorySummary} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      <XAxis dataKey="category" tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `R$${(v / 1000).toFixed(1)}k`} />
+                      <Tooltip formatter={(v: unknown) => formatCurrencyBRL(Number(v ?? 0))} contentStyle={TOOLTIP_STYLE} />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      {canViewCostData && <Bar dataKey="costValue" name="Custo Investido" fill="#71717A" radius={[4, 4, 0, 0]} maxBarSize={28} />}
+                      <Bar dataKey="retailValue" name="Valor de Venda" fill="#D4AF37" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex items-center justify-center text-xs text-zinc-500">
+                    Cadastre peças para gerar o mapa de valor por categoria.
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="h-56 w-full">
-              {categorySummary.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={categorySummary} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
-                    <XAxis dataKey="category" tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `R$${(v / 1000).toFixed(1)}k`} />
-                    <Tooltip formatter={(v: unknown) => formatCurrencyBRL(Number(v ?? 0))} contentStyle={TOOLTIP_STYLE} />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    {canViewCostData && <Bar dataKey="costValue" name="Custo Investido" fill="#71717A" radius={[4, 4, 0, 0]} maxBarSize={32} />}
-                    <Bar dataKey="retailValue" name="Valor de Venda" fill="#D4AF37" radius={[4, 4, 0, 0]} maxBarSize={32} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-xs text-zinc-500">
-                  Cadastre peças para gerar o mapa de valor por categoria.
-                </div>
-              )}
+
+            <div className="bg-[#111114] border border-zinc-800 rounded-xl p-5">
+              <div className="mb-4">
+                <h3 className="font-display text-base font-semibold text-white">
+                  {canViewCostData ? 'Desempenho por Marca (Custo vs Venda)' : 'Participação por Marca'}
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Top marcas em estoque — clique nas etiquetas abaixo para filtrar
+                </p>
+              </div>
+              <div className="h-56 w-full">
+                {brandSummary.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={brandSummary.slice(0, 8)} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      <XAxis dataKey="brand" tick={{ fontSize: 10, fill: '#a1a1aa' }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fontSize: 11, fill: '#a1a1aa' }} axisLine={false} tickLine={false} tickFormatter={(v: number) => `R$${(v / 1000).toFixed(1)}k`} />
+                      <Tooltip formatter={(v: unknown) => formatCurrencyBRL(Number(v ?? 0))} contentStyle={TOOLTIP_STYLE} />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      {canViewCostData && <Bar dataKey="costValue" name="Custo" fill="#52525B" radius={[4, 4, 0, 0]} maxBarSize={28} />}
+                      <Bar dataKey="retailValue" name="Venda Potencial" fill="#DC2626" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex items-center justify-center text-xs text-zinc-500">
+                    Nenhuma marca cadastrada ainda.
+                  </div>
+                )}
+              </div>
             </div>
           </section>
+
+          {/* Advanced Brand & Category Selector with Real-Time Piece Counts */}
+          {(brandSummary.length > 0 || categorySummary.length > 0) && (
+            <section className="bg-gradient-to-br from-[#141418] via-[#111114] to-[#14110b] border border-amber-500/25 rounded-xl p-4 sm:p-5 space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-widest text-amber-400">
+                    Seletor Avançado de Marcas &amp; Categorias (Tempo Real)
+                  </span>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Exibindo{' '}
+                    <strong className="font-mono text-white">{filteredRows.length}</strong> SKU(s) ·{' '}
+                    <strong className="font-mono text-amber-300">{filteredTotals.units}</strong> peças físicas ·{' '}
+                    <strong className="font-mono text-emerald-400">{filteredTotals.available}</strong> disponíveis ·{' '}
+                    <strong className="font-mono text-white">{formatCurrencyBRL(filteredTotals.retailValue)}</strong> em venda
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Ordenar marcas e categorias"
+                    value={selectorSort}
+                    onChange={(e) => setSelectorSort(e.target.value as typeof selectorSort)}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold bg-[#18181B] border border-zinc-700 rounded-lg text-zinc-200"
+                  >
+                    <option value="units">Ordenar: Peças ↓</option>
+                    <option value="retail">Ordenar: Valor ↓</option>
+                    <option value="alerts">Ordenar: Alertas ↓</option>
+                    <option value="alpha">Ordenar: A–Z</option>
+                  </select>
+                  {(hasActiveFilters || brandSelectorQuery || categorySelectorQuery) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAllFilters();
+                        setBrandSelectorQuery('');
+                        setCategorySelectorQuery('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-red-950/50 border border-red-700/60 text-red-200 hover:bg-red-900/50 rounded-lg transition-colors"
+                    >
+                      <FilterX className="w-3.5 h-3.5" />
+                      Limpar filtros
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {/* Brands Panel */}
+                <div className="rounded-xl border border-zinc-800/90 bg-[#0d0d10]/80 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                      Marcas / Grifes ({liveBrandCards.length})
+                    </span>
+                    <div className="relative w-44">
+                      <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={brandSelectorQuery}
+                        onChange={(e) => setBrandSelectorQuery(e.target.value)}
+                        placeholder="Buscar marca..."
+                        className="w-full pl-7 pr-2 py-1 text-[11px] bg-[#18181B] border border-zinc-800 focus:border-amber-400 rounded-md text-white placeholder:text-zinc-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto pr-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBrandFilter('Todas');
+                        setPage(1);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all duration-200 ${
+                        brandFilter === 'Todas'
+                          ? 'bg-gradient-to-r from-amber-400 to-amber-300 text-black border-amber-300 shadow-sm'
+                          : 'bg-[#18181B] text-zinc-300 border-zinc-800 hover:border-amber-400/60'
+                      }`}
+                    >
+                      Todas <span className="font-mono text-[11px] opacity-80">({liveBrandCards.reduce((s, x) => s + x.units, 0)} pçs)</span>
+                    </button>
+                    {liveBrandCards.map((b) => {
+                      const selected = brandFilter === b.label;
+                      const sharePct = Math.round((b.units / maxBrandUnits) * 100);
+                      return (
+                        <button
+                          key={b.label}
+                          type="button"
+                          onClick={() => {
+                            setBrandFilter(selected ? 'Todas' : b.label);
+                            setPage(1);
+                          }}
+                          className={`group relative overflow-hidden px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all duration-200 ${
+                            selected
+                              ? 'bg-gradient-to-r from-red-600 to-red-700 text-white border-amber-400/70 shadow-sm'
+                              : b.units === 0
+                                ? 'bg-[#141418] text-zinc-500 border-zinc-800/70 hover:border-zinc-700'
+                                : 'bg-[#18181B] text-zinc-200 border-zinc-800 hover:border-amber-400/60 hover:-translate-y-0.5'
+                          }`}
+                        >
+                          <div
+                            className={`pointer-events-none absolute inset-x-0 bottom-0 h-[2px] transition-all ${
+                              selected ? 'bg-amber-300' : 'bg-amber-500/50 group-hover:bg-amber-400'
+                            }`}
+                            style={{ width: `${sharePct}%` }}
+                          />
+                          <span>{b.label}</span>{' '}
+                          <span className={`font-mono text-[11px] ${selected ? 'text-amber-200' : 'text-zinc-400'}`}>
+                            {b.units} pçs
+                          </span>
+                          {b.alerts > 0 && (
+                            <span
+                              className={`ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                selected ? 'bg-black/30 text-amber-200' : 'bg-red-950 text-red-300 border border-red-800/60'
+                              }`}
+                            >
+                              !{b.alerts}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    {liveBrandCards.length === 0 && (
+                      <span className="text-[11px] text-zinc-500 py-2">Nenhuma marca encontrada.</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Categories Panel */}
+                <div className="rounded-xl border border-zinc-800/90 bg-[#0d0d10]/80 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                      Categorias ({liveCategoryCards.length})
+                    </span>
+                    <div className="relative w-44">
+                      <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={categorySelectorQuery}
+                        onChange={(e) => setCategorySelectorQuery(e.target.value)}
+                        placeholder="Buscar categoria..."
+                        className="w-full pl-7 pr-2 py-1 text-[11px] bg-[#18181B] border border-zinc-800 focus:border-amber-400 rounded-md text-white placeholder:text-zinc-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto pr-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoryFilter('Todas');
+                        setPage(1);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all duration-200 ${
+                        categoryFilter === 'Todas'
+                          ? 'bg-gradient-to-r from-amber-400 to-amber-300 text-black border-amber-300 shadow-sm'
+                          : 'bg-[#18181B] text-zinc-300 border-zinc-800 hover:border-amber-400/60'
+                      }`}
+                    >
+                      Todas <span className="font-mono text-[11px] opacity-80">({liveCategoryCards.reduce((s, x) => s + x.units, 0)} pçs)</span>
+                    </button>
+                    {liveCategoryCards.map((c) => {
+                      const selected = categoryFilter === c.label;
+                      const sharePct = Math.round((c.units / maxCategoryUnits) * 100);
+                      return (
+                        <button
+                          key={c.label}
+                          type="button"
+                          onClick={() => {
+                            setCategoryFilter(selected ? 'Todas' : c.label);
+                            setPage(1);
+                          }}
+                          className={`group relative overflow-hidden px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all duration-200 ${
+                            selected
+                              ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-black border-amber-300 shadow-sm'
+                              : c.units === 0
+                                ? 'bg-[#141418] text-zinc-500 border-zinc-800/70 hover:border-zinc-700'
+                                : 'bg-[#18181B] text-zinc-200 border-zinc-800 hover:border-amber-400/60 hover:-translate-y-0.5'
+                          }`}
+                        >
+                          <div
+                            className={`pointer-events-none absolute inset-x-0 bottom-0 h-[2px] transition-all ${
+                              selected ? 'bg-black/40' : 'bg-red-500/50 group-hover:bg-red-400'
+                            }`}
+                            style={{ width: `${sharePct}%` }}
+                          />
+                          <span>{c.label}</span>{' '}
+                          <span className={`font-mono text-[11px] ${selected ? 'text-black/80' : 'text-zinc-400'}`}>
+                            {c.units} pçs
+                          </span>
+                          {c.alerts > 0 && (
+                            <span
+                              className={`ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                selected ? 'bg-black/20 text-black' : 'bg-red-950 text-red-300 border border-red-800/60'
+                              }`}
+                            >
+                              !{c.alerts}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    {liveCategoryCards.length === 0 && (
+                      <span className="text-[11px] text-zinc-500 py-2">Nenhuma categoria encontrada.</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
 
           <section className="bg-[#111114] border border-zinc-800 rounded-xl overflow-hidden">
             <div className="p-4 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3">
@@ -676,12 +1361,13 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                 ))}
 
                 <select
+                  aria-label="Filtrar por marca"
                   value={brandFilter}
                   onChange={(e) => {
                     setBrandFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="px-3 py-1.5 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-amber-300"
+                  className="px-3 py-1.5 text-xs bg-[#18181B] border border-amber-500/40 rounded-lg text-amber-300"
                 >
                   {brands.map((b) => (
                     <option key={b} value={b}>
@@ -691,6 +1377,7 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                 </select>
 
                 <select
+                  aria-label="Filtrar por categoria"
                   value={categoryFilter}
                   onChange={(e) => {
                     setCategoryFilter(e.target.value);
@@ -700,7 +1387,39 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                 >
                   {categories.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      Cat.: {c}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filtrar por tamanho"
+                  value={sizeFilter}
+                  onChange={(e) => {
+                    setSizeFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-1.5 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-zinc-200"
+                >
+                  {sizes.map((s) => (
+                    <option key={s} value={s}>
+                      Tam.: {s}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Filtrar por coleção"
+                  value={collectionFilter}
+                  onChange={(e) => {
+                    setCollectionFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="px-3 py-1.5 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-zinc-200"
+                >
+                  {collections.map((c) => (
+                    <option key={c} value={c}>
+                      Col.: {c}
                     </option>
                   ))}
                 </select>
@@ -729,11 +1448,34 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
                       setSearch(e.target.value);
                       setPage(1);
                     }}
-                    placeholder="Buscar peça, marca, SKU ou EAN..."
+                    placeholder="Buscar peça, marca, cor, SKU..."
                     className="w-full pl-9 pr-3 py-2 text-xs bg-[#18181B] border border-zinc-800 rounded-lg text-white"
                   />
                 </div>
               </div>
+            </div>
+
+            <div className="px-4 py-2 bg-[#141418] border-b border-zinc-800/80 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-zinc-400">
+              <span>
+                Resultado: <strong className="text-white font-mono">{filteredRows.length}</strong> SKU(s)
+              </span>
+              <span>
+                Físico: <strong className="text-white font-mono">{filteredTotals.units}</strong> un.
+              </span>
+              <span>
+                Reservado: <strong className="text-amber-400 font-mono">{filteredTotals.reserved}</strong> un.
+              </span>
+              <span>
+                Disponível: <strong className="text-emerald-400 font-mono">{filteredTotals.available}</strong> un.
+              </span>
+              <span>
+                Venda potencial: <strong className="text-amber-300 font-mono">{formatCurrencyBRL(filteredTotals.retailValue)}</strong>
+              </span>
+              {canViewCostData && (
+                <span>
+                  Custo total: <strong className="text-zinc-200 font-mono">{formatCurrencyBRL(filteredTotals.costValue)}</strong>
+                </span>
+              )}
             </div>
 
             {stockAdjustError && (
@@ -1652,6 +2394,270 @@ export const StockControlView: React.FC<StockControlViewProps> = ({
               )}
             </div>
           </section>
+        </div>
+      )}
+
+      {/* Modal: Adicionar Nova Peça */}
+      {isAddProductOpen && canManageProducts && onCreateProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
+          <div className="w-full max-w-2xl bg-[#111114] border border-amber-500/45 rounded-2xl shadow-2xl overflow-hidden tf-tab-enter">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400">
+                  Controle de Estoque · Novo Cadastro
+                </span>
+                <h3 className="font-display text-base font-bold text-white">
+                  Adicionar Nova Peça ao Estoque
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddProductOpen(false)}
+                className="p-1.5 text-zinc-400 hover:text-white rounded-lg bg-[#18181B] border border-zinc-800"
+                aria-label="Fechar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSubmitNewProduct(e)} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+              {newProdError && (
+                <div role="alert" className="rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+                  {newProdError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <label className="sm:col-span-2 text-zinc-300 font-medium">
+                  Nome da Peça *
+                  <input
+                    type="text"
+                    required
+                    value={npName}
+                    onChange={(e) => setNpName(e.target.value)}
+                    placeholder="Ex.: Vestido Midi Seda Rubi"
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white"
+                  />
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  SKU *
+                  <input
+                    type="text"
+                    required
+                    value={npSku}
+                    onChange={(e) => setNpSku(e.target.value)}
+                    placeholder="TF-001"
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white font-mono uppercase"
+                  />
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Código de Barras (EAN-13)
+                  <div className="mt-1 flex gap-1.5">
+                    <input
+                      type="text"
+                      value={npBarcode}
+                      onChange={(e) => setNpBarcode(e.target.value)}
+                      className="flex-1 rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setNpBarcode(generateEan13())}
+                      className="px-2.5 py-2 text-[11px] font-semibold text-amber-300 bg-[#18181B] border border-amber-500/40 hover:border-amber-400 rounded-lg whitespace-nowrap"
+                    >
+                      Gerar
+                    </button>
+                  </div>
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Marca
+                  <input
+                    type="text"
+                    list="tf-stock-brands-list"
+                    value={npBrand}
+                    onChange={(e) => setNpBrand(e.target.value)}
+                    placeholder="Ex.: Animale, Farm, Toque Final"
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white"
+                  />
+                  <datalist id="tf-stock-brands-list">
+                    {brands.filter((b) => b !== 'Todas').map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Fornecedor
+                  <input
+                    type="text"
+                    list="tf-stock-suppliers-list"
+                    value={npSupplier}
+                    onChange={(e) => setNpSupplier(e.target.value)}
+                    placeholder="Ex.: Confecção Paulista"
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white"
+                  />
+                  <datalist id="tf-stock-suppliers-list">
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.name} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Categoria
+                  <input
+                    type="text"
+                    list="tf-stock-categories-list"
+                    value={npCategory}
+                    onChange={(e) => setNpCategory(e.target.value)}
+                    placeholder="Vestidos, Blazers, Calças..."
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white"
+                  />
+                  <datalist id="tf-stock-categories-list">
+                    {categories.filter((c) => c !== 'Todas').map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Coleção / Estação
+                  <div className="mt-1 grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={npCollection}
+                      onChange={(e) => setNpCollection(e.target.value)}
+                      placeholder="Coleção"
+                      className="rounded-lg border border-zinc-700 bg-[#18181B] px-2.5 py-2 text-white"
+                    />
+                    <input
+                      type="text"
+                      value={npSeason}
+                      onChange={(e) => setNpSeason(e.target.value)}
+                      placeholder="Estação"
+                      className="rounded-lg border border-zinc-700 bg-[#18181B] px-2.5 py-2 text-white"
+                    />
+                  </div>
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Tamanho
+                  <input
+                    type="text"
+                    list="tf-stock-sizes-list"
+                    value={npSize}
+                    onChange={(e) => setNpSize(e.target.value)}
+                    placeholder="PP, P, M, G, GG, 38..."
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white"
+                  />
+                  <datalist id="tf-stock-sizes-list">
+                    {['PP', 'P', 'M', 'G', 'GG', '36', '38', '40', '42', '44', 'U'].map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Cor
+                  <input
+                    type="text"
+                    value={npColor}
+                    onChange={(e) => setNpColor(e.target.value)}
+                    placeholder="Ex.: Preto, Rubi, Dourado"
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white"
+                  />
+                </label>
+
+                {canViewCostData && (
+                  <label className="text-zinc-300 font-medium">
+                    Preço de Custo (R$)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={npCostPrice}
+                      onChange={(e) => setNpCostPrice(e.target.value)}
+                      placeholder="0,00"
+                      className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white font-mono"
+                    />
+                  </label>
+                )}
+
+                <label className="text-zinc-300 font-medium">
+                  Preço de Venda (R$) *
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={npSalePrice}
+                    onChange={(e) => setNpSalePrice(e.target.value)}
+                    placeholder="0,00"
+                    className="mt-1 w-full rounded-lg border border-amber-500/40 bg-[#18181B] px-3 py-2 text-amber-300 font-mono font-semibold"
+                  />
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Estoque Inicial (un.)
+                  <input
+                    type="number"
+                    min={0}
+                    value={npStockQty}
+                    onChange={(e) => setNpStockQty(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white font-mono"
+                  />
+                </label>
+
+                <label className="text-zinc-300 font-medium">
+                  Estoque Mínimo (alerta)
+                  <input
+                    type="number"
+                    min={0}
+                    value={npMinStockQty}
+                    onChange={(e) => setNpMinStockQty(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-zinc-700 bg-[#18181B] px-3 py-2 text-white font-mono"
+                  />
+                </label>
+              </div>
+
+              {canViewCostData && npSaleNum > 0 && (
+                <div className="rounded-xl bg-[#18181B] border border-amber-500/30 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-400">
+                    Lucro bruto unit.:{' '}
+                    <strong className="font-mono text-emerald-400">{formatCurrencyBRL(npSaleNum - npCostNum)}</strong>
+                  </span>
+                  <span className="text-zinc-400">
+                    Markup:{' '}
+                    <strong className="font-mono text-amber-300">{formatPercent(npMarkupPct)}</strong>
+                  </span>
+                  <span className="text-zinc-400">
+                    Margem bruta:{' '}
+                    <strong className={`font-mono ${npMarginPct >= 40 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {formatPercent(npMarginPct)}
+                    </strong>
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setIsAddProductOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-zinc-300 bg-[#18181B] border border-zinc-700 hover:border-zinc-500 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProduct}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-black bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-lg"
+                >
+                  {savingProduct ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" /> : <PackagePlus className="w-3.5 h-3.5" />}
+                  {savingProduct ? 'Salvando...' : 'Salvar Peça no Estoque'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
